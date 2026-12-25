@@ -103,7 +103,7 @@ for (const [color, palette] of Object.entries(palettes)) {
     const dir = new URL('brand/' + id + '/', output);
     await mkdir(dir, { recursive: true });
     await Promise.all(Object.entries(files).map(([name, data]) => writeFile(new URL(name, dir), data)));
-    if (id === 'navy') Object.assign(defaults, {
+    if (id === 'berry') Object.assign(defaults, {
       'fruit-billing-mark.svg': mark, 'fruit-billing-logo.svg': logo, 'app-icon.svg': mark,
       'app-icon-192.png': icon192, 'app-icon-512.png': icon512, 'app-icon-maskable-512.png': maskable,
       'apple-touch-icon.png': apple, 'favicon.ico': files['favicon.ico'], 'manifest.webmanifest': manifest

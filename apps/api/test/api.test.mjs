@@ -156,8 +156,17 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     const billed=await call('/bills','POST',{customer:'Unit test',requestId:'66666666-6666-4666-8666-666666666666',
       items:[{fruitId:golden.id,quantity:'1',rate:'50',unit:'dozen'}]});
     assert.equal(billed.status,201); assert.equal(billed.data.items[0].unit,'dozen');
-    assert.equal((await call('/bills','POST',{customer:'Unit test',requestId:'77777777-7777-4777-8777-777777777777',
-      items:[{fruitId:golden.id,quantity:'1',rate:'50',unit:'kg'}]})).status,409);
+    const override={customer:'Unit test',requestId:'77777777-7777-4777-8777-777777777777',
+      items:[{fruitId:golden.id,quantity:'2',rate:'50',unit:'kg'}]};
+    const kgBill=await call('/bills','POST',override);
+    assert.equal(kgBill.status,201); assert.equal(kgBill.data.items[0].unit,'kg');
+    assert.equal(kgBill.data.total,'100.00');
+    assert.equal((await call('/bills','POST',override)).data.id,kgBill.data.id);
+    const pieceBill=await call('/bills','POST',{...override,requestId:randomUUID(),
+      items:[{fruitId:golden.id,quantity:'1',rate:'50',unit:'piece'}]});
+    assert.equal(pieceBill.status,201); assert.equal(pieceBill.data.items[0].unit,'piece');
+    assert.equal((await call('/bills','POST',{...override,requestId:randomUUID(),
+      items:[{fruitId:golden.id,quantity:'1',rate:'50',unit:'litre'}]})).status,400);
     const added=await call('/fruits','POST',{name:'Blue Test Melon',unit:'box',categoryName:'Test Melon Fruit'});
     assert.equal(added.data.unit,'dozen');
     assert.equal((await call('/fruit-categories/'+created.data.categoryId,'PATCH',{name:'Test Melon Fruit',unit:'box'})).status,200);
@@ -216,10 +225,23 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     assert.equal((await request('/bills?status=all&q=asha')).data.total,2);
     const week=await request('/reports/sales?period=7days');
     assert.equal(week.data.from,'2028-12-27'); assert.equal(week.data.to,'2029-01-02');
-    assert.equal(week.data.bills,3); assert.equal(week.data.total,'30.00');
-    assert.deepEqual(week.data.daily.map(d=>d.bills),[2,1]);
+    assert.equal(week.data.includeArchived,false);
+    assert.equal(week.data.bills,2); assert.equal(week.data.total,'20.00');
+    assert.deepEqual(week.data.daily.map(d=>d.bills),[1,1]);
+    assert.equal(week.data.fruits[0].total,'20.00');
+    const fullWeek=await request('/reports/sales?period=7days&includeArchived=true');
+    assert.equal(fullWeek.data.includeArchived,true);
+    assert.equal(fullWeek.data.bills,3); assert.equal(fullWeek.data.total,'30.00');
+    assert.deepEqual(fullWeek.data.daily.map(d=>d.bills),[2,1]);
+    assert.equal(fullWeek.data.fruits[0].total,'30.00');
+    assert.equal(fullWeek.data.customersList[0].total,'20.00');
+    assert.equal((await request('/reports/sales?from=2029-01-01&to=2029-01-01&includeArchived=true')).data.bills,2);
+    const allActive=await request('/reports/sales?period=all');
+    const allWithArchive=await request('/reports/sales?period=all&includeArchived=true');
+    assert.equal(allWithArchive.data.bills,allActive.data.bills+1);
     assert.equal((await request('/bills/'+third.id+'/archive','PATCH',{archived:true})).status,200);
-    assert.equal((await request('/reports/sales?period=today')).data.bills,1);
+    assert.equal((await request('/reports/sales?period=today')).data.bills,0);
+    assert.equal((await request('/reports/sales?period=today&includeArchived=true')).data.bills,1);
     assert.equal((await request('/bills?status=active&q=Neha')).data.total,0);
     assert.equal((await request('/bills/'+third.id+'/archive','PATCH',{archived:false})).status,200);
     assert.equal((await request('/reports/sales?period=30days')).data.from,'2028-12-04');
@@ -230,6 +252,7 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     assert.equal((await request('/bills/'+third.id+'/archive','PATCH',{archived:'yes'})).status,400);
     assert.equal((await request('/bills?status=invalid')).status,400);
     assert.equal((await request('/reports/sales?period=invalid')).status,400);
+    assert.equal((await request('/reports/sales?period=today&includeArchived=yes')).status,400);
     assert.equal((await request('/reports/sales?period=today&from=2029-01-01')).status,400);
   });
 });

@@ -5,7 +5,7 @@ export type BillItem = { fruitId: string; name: string; categoryName?:string; qu
 export type Bill = BillSummary & { shop: Shop; items: BillItem[] };
 export type BillPage = { items: BillSummary[]; total: number };
 export type Sales = {
-  from: string; to: string; total: string; bills: number; customers: number;
+  from: string; to: string; includeArchived:boolean; total: string; bills: number; customers: number;
   daily: { date: string; bills:number; total: string }[];
   fruits: { name: string; categoryName?:string; unit: string; quantity: string; total: string }[];
   customersList: { name: string; total: string }[];

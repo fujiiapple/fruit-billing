@@ -57,13 +57,15 @@ export function createApp(repo:BillingRepository) {
       return repo.setBillArchived(params.id,archiveInput(body));
     })
     .get('/api/reports/sales',({query})=>{
-      const {from,to,period}=query;
+      const {from,to,period,includeArchived}=query;
+      if (includeArchived!==undefined && includeArchived!=='true' && includeArchived!=='false') bad('Invalid archive filter.');
+      const archived=includeArchived==='true';
       if (period!==undefined) {
         if (from!==undefined || to!==undefined || typeof period!=='string') bad('Choose a period or a date range.');
         const range=reportPeriodRange(period,repo.now());
-        return repo.sales(range.from,range.to);
+        return repo.sales(range.from,range.to,archived);
       }
       if (!from || !to) bad('Choose a start and end date.');
-      dateRange(from,to); return repo.sales(from,to);
+      dateRange(from,to); return repo.sales(from,to,archived);
     });
 }

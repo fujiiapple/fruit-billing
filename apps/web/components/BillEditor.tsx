@@ -1,10 +1,11 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { calculateLine, formatMoney } from '@fruit/billing';
+import { calculateLine, formatMoney, UNITS } from '@fruit/billing';
 import { Bill, Fruit, write } from './types';
 import Icon from './Icon';
 import FruitBrowser from './FruitBrowser';
 import BillCategorySelect from './BillCategorySelect';
+import SelectField from './SelectField';
 import { groupFruits, type FruitGroup } from './fruitCatalog';
 
 type Line = { key:string; groupId:string; fruitId:string; quantity:string; rate:string; unit:string };
@@ -33,6 +34,7 @@ export default function BillEditor({ fruits, onSaved }: {
   const [customer,setCustomer]=useState('');
   const [query,setQuery]=useState('');
   const [lines,setLines]=useState<Line[]>([]);
+  const [entering,setEntering]=useState('');
   const [step,setStep]=useState<Step>('fruits');
   const [hydrated,setHydrated]=useState(false);
   const [error,setError]=useState('');
@@ -53,7 +55,8 @@ export default function BillEditor({ fruits, onSaved }: {
         savedLines=saved.lines.flatMap((l:Partial<Line>)=>{
           const f=fruits.find(f=>f.id===l.fruitId);
           if (!f || typeof l.quantity!=='string' || typeof l.rate!=='string') return [];
-          return [{key:l.key || requestId(),groupId:f.categoryId,fruitId:f.id,quantity:l.quantity,rate:l.rate,unit:f.unit}];
+          return [{key:l.key || requestId(),groupId:f.categoryId,fruitId:f.id,quantity:l.quantity,rate:l.rate,
+            unit:l.unit && UNITS.includes(l.unit)?l.unit:f.unit}];
         });
         setLines(savedLines);
         if (typeof saved.customer==='string') setCustomer(saved.customer);
@@ -90,6 +93,17 @@ export default function BillEditor({ fruits, onSaved }: {
       if (first) form.current?.querySelector<HTMLElement>('[id="category-'+first.key+'"]')?.focus();
     }
   },[step,hydrated]);
+  useEffect(()=>{
+    if (!entering) return;
+    const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const card=document.getElementById('bill-line-'+entering);
+    document.getElementById('category-'+entering)?.focus({preventScroll:true});
+    const scroll=window.setTimeout(()=>{
+      card?.scrollIntoView({behavior:reduced?'auto':'smooth',block:'center'});
+    },reduced?0:150);
+    const finish=window.setTimeout(()=>setEntering(''),reduced?0:420);
+    return ()=>{window.clearTimeout(scroll);window.clearTimeout(finish);};
+  },[entering]);
 
   const selected=new Set(lines.map(l=>l.groupId));
   const amounts=lines.map(l=>{ try { return calculateLine(l.quantity,l.rate); } catch { return null; } });
@@ -107,13 +121,20 @@ export default function BillEditor({ fruits, onSaved }: {
   function update(key:string,patch:Partial<Line>) {
     change(); setLines(old=>old.map(l=>l.key===key?{...l,...patch}:l));
   }
-  function addAnother(group:FruitGroup) {
-    change();
+  function addAnother(group:FruitGroup, after:Line) {
+    if (entering) return;
     const unused=group.items.find(f=>!lines.some(l=>l.fruitId===f.id));
-    if(!unused) return;
+    if (!unused) return;
     const key=requestId();
-    setLines(old=>[...old,{key,groupId:group.id,fruitId:unused.id,unit:group.base.unit,quantity:'',rate:''}]);
-    requestAnimationFrame(()=>focus('category-'+key));
+    change();
+    setLines(old=>{
+      const index=old.findIndex(l=>l.key===after.key);
+      if (index<0) return old;
+      const next=[...old];
+      next.splice(index+1,0,{key,groupId:group.id,fruitId:unused.id,unit:after.unit,quantity:'',rate:''});
+      return next;
+    });
+    setEntering(key);
   }
   function nextPage() {
     if (!customer.trim()) { setError('Enter a customer name or choose Walk-in.'); focus('customer'); return; }
@@ -154,7 +175,8 @@ export default function BillEditor({ fruits, onSaved }: {
     onKeyDown={e=>{
       if (e.key!=='Enter' || e.nativeEvent.isComposing) return;
       const el=e.target as HTMLElement;
-      if (el.dataset.next) { e.preventDefault(); focus(el.dataset.next); }
+      if (el.dataset.next==='done') { e.preventDefault(); el.blur(); }
+      else if (el.dataset.next) { e.preventDefault(); focus(el.dataset.next); }
     }}>
     {step==='fruits'?<>
       <div className="bill-step-heading"><small>Step 1 of 2</small><h1>Choose fruits</h1></div>
@@ -179,33 +201,37 @@ export default function BillEditor({ fruits, onSaved }: {
       <div className="stack">
         {lines.map((l,i)=>{
           const group=groups.find(g=>g.id===l.groupId);
-          const next=lines[i+1]?'category-'+lines[i+1].key:'save-bill';
-          return <div className="card stack" key={l.key}>
+          const next=lines[i+1]?'qty-'+lines[i+1].key:'done';
+          return <div className={'bill-line-wrap'+(entering===l.key?' is-entering':'')} key={l.key}>
+            <div className="bill-line-clip"><div className="card stack" id={'bill-line-'+l.key}>
             <div className="between"><b>{group?.name || 'Fruit'}</b><button type="button" className="icon-button" aria-label={'Remove '+group?.name}
               onClick={()=>{change();setLines(old=>old.filter(x=>x.key!==l.key));}}><Icon name="close" size={18}/></button></div>
             {group && <BillCategorySelect group={group} value={l.fruitId} id={'category-'+l.key} nextId={'qty-'+l.key}
               used={new Set(lines.filter(x=>x.key!==l.key && x.groupId===l.groupId).map(x=>x.fruitId))}
-              onChange={f=>update(l.key,{fruitId:f.id,unit:group.base.unit})}/>}
-            <div className="field-grid">
-              <label>Quantity<input id={'qty-'+l.key} data-next={'rate-'+l.key} type="text" inputMode="decimal" enterKeyHint="next"
-                value={l.quantity} placeholder="e.g. 1.5" onChange={e=>update(l.key,{quantity:e.target.value})}/></label>
-              <label>Rate ₹<input id={'rate-'+l.key} data-next={next} type="text" inputMode="decimal" enterKeyHint={lines[i+1]?'next':'done'}
-                value={l.rate} placeholder="e.g. 120" onChange={e=>update(l.key,{rate:e.target.value})}/></label>
-            </div>
-            <div className="between">
-              <div className="qty-actions" aria-label="Adjust quantity">
-                <button type="button" className="secondary small" aria-label="Decrease quantity" onClick={()=>{
+              onChange={f=>update(l.key,{fruitId:f.id})}/>}
+            <div className="bill-quantity-row">
+              <label htmlFor={'qty-'+l.key}>Quantity</label>
+                <button type="button" className="secondary qty-button" aria-label="Decrease quantity" onClick={()=>{
                   const n=Math.max(0,Number(l.quantity || 0)-1); update(l.key,{quantity:n?String(Math.round(n*1000)/1000):''});
                 }}>−</button>
-                <button type="button" className="secondary small" aria-label="Increase quantity" onClick={()=>{
+              <input id={'qty-'+l.key} data-next={'rate-'+l.key} type="text" inputMode="decimal" enterKeyHint="next"
+                value={l.quantity} placeholder="Qty" onChange={e=>update(l.key,{quantity:e.target.value})}/>
+                <button type="button" className="secondary qty-button" aria-label="Increase quantity" onClick={()=>{
                   const n=Number(l.quantity || 0); update(l.key,{quantity:String(Math.round((Number.isFinite(n)?n+1:1)*1000)/1000)});
                 }}>+</button>
-              </div>
-              <small>Unit · {l.unit}</small>
+              <SelectField className="bill-unit-select" label="Selling unit" value={l.unit} nextId={'rate-'+l.key}
+                options={UNITS.map(u=>({value:u,label:u}))} onChange={unit=>update(l.key,{unit})}/>
             </div>
-            <div className="between"><b>{formatMoney(amounts[i]?.amount || 0)}</b>
-              <button type="button" className="secondary small" onClick={()=>focus(next)}>{lines[i+1]?'Next item':'Go to save'} →</button></div>
-            {group && group.items.some(f=>!lines.some(x=>x.fruitId===f.id)) && <button type="button" className="text-button" onClick={()=>addAnother(group)}>+ Another category</button>}
+            <div className="bill-price-row">
+              <label htmlFor={'rate-'+l.key}>Price ₹</label>
+              <input id={'rate-'+l.key} data-next={next} type="text" inputMode="decimal" enterKeyHint={lines[i+1]?'next':'done'}
+                value={l.rate} placeholder="Type rate" onChange={e=>update(l.key,{rate:e.target.value})}/>
+            </div>
+            <div className="between"><small>Amount</small><b>{formatMoney(amounts[i]?.amount || 0)}</b></div>
+            {group && group.items.some(f=>!lines.some(x=>x.fruitId===f.id)) &&
+              <button type="button" className="text-button" disabled={Boolean(entering) || busy}
+                onClick={()=>addAnother(group,l)}>+ Add another category</button>}
+            </div></div>
           </div>;
         })}
         {!lines.length && <p className="card muted">Go back to select fruits.</p>}
@@ -215,7 +241,7 @@ export default function BillEditor({ fruits, onSaved }: {
         <div><small>Total</small><strong>{formatMoney(total)}</strong></div>
         <div className="checkout-actions">
           <button type="button" className="secondary" onClick={backToFruits}>Add more</button>
-          <button id="save-bill" className="primary" disabled={busy || !lines.length}>{busy?'Saving…':'Save bill'}</button>
+          <button id="save-bill" className="primary" aria-busy={busy} disabled={busy || !lines.length}>{busy?'Saving…':'Save bill'}</button>
         </div>
       </div>
     </>}

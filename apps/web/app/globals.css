@@ -1,24 +1,75 @@
 :root {
   --bg:#f5f6f9; --card:#fff; --ink:#17213b; --muted:#657189; --line:#e0e5ee;
-  --primary:#23345c; --on:#fff; --soft:#eaf0fa; --accent:#a65108; --danger:#b42318;
+  --primary:#a3254f; --on:#fff; --soft:#fbe8ef; --accent:#a65108; --danger:#b42318;
   --shadow:0 4px 18px #17213b0b;
   font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   color-scheme:light;
+  --skeleton-base:#e0e5ee; --skeleton-shine:#f5f6f9;
+  --archive-action:#894b09; --restore-action:#066b61; --swipe-ink:#fff;
+  --archive-action:color-mix(in srgb,#894b09 88%,var(--primary));
+  --restore-action:color-mix(in srgb,#066b61 88%,var(--primary));
 }
+:root[data-color="navy"] { --primary:#23345c; --soft:#eaf0fa; }
 :root[data-color="orange"] { --primary:#a74408; --soft:#fff0e3; }
 :root[data-color="plum"] { --primary:#64347a; --soft:#f4e9fa; }
 :root[data-color="berry"] { --primary:#a3254f; --soft:#fbe8ef; }
 :root[data-color="ocean"] { --primary:#165888; --soft:#e3f2fb; }
 :root[data-theme="dark"] {
   --bg:#10141e; --card:#1a2130; --ink:#f1f4fa; --muted:#a9b5ca; --line:#303b50;
-  --primary:#b8cafa; --on:#14213d; --soft:#27344d; --accent:#ffb76e; --danger:#ff9a90;
+  --primary:#f5a3bf; --on:#14213d; --soft:#38232f; --accent:#ffb76e; --danger:#ff9a90;
   color-scheme:dark;
+  --skeleton-base:#303b50; --skeleton-shine:#414e66;
+  --archive-action:#ffc477; --restore-action:#72ddc5; --swipe-ink:#152132;
+  --archive-action:color-mix(in srgb,#ffc477 88%,var(--primary));
+  --restore-action:color-mix(in srgb,#72ddc5 88%,var(--primary));
 }
+:root[data-theme="dark"][data-color="navy"] { --primary:#b8cafa; --soft:#27344d; }
 :root[data-theme="dark"][data-color="orange"] { --primary:#ffad78; --soft:#392a22; }
 :root[data-theme="dark"][data-color="plum"] { --primary:#dfb6f5; --soft:#34263e; }
 :root[data-theme="dark"][data-color="berry"] { --primary:#f5a3bf; --soft:#38232f; }
 :root[data-theme="dark"][data-color="ocean"] { --primary:#9ecff6; --soft:#203243; }
 * { box-sizing:border-box; }
+.sr-only {
+  position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden;
+  clip:rect(0,0,0,0); white-space:nowrap; border:0;
+}
+.skeleton {
+  display:block; flex-shrink:0; border-radius:8px;
+  background:linear-gradient(100deg,var(--skeleton-base) 25%,var(--skeleton-shine) 45%,var(--skeleton-base) 65%);
+  background-size:220% 100%; animation:skeleton-shimmer 1.5s ease-in-out infinite;
+}
+@keyframes skeleton-shimmer {
+  from { background-position:120% 0; }
+  to { background-position:-100% 0; }
+}
+.skeleton-fragment { display:contents; }
+.sk-line { height:13px; }
+.sk-title { height:30px; }
+.sk-avatar { width:44px; height:44px; border-radius:13px; }
+.sk-input { width:100%; height:48px; border-radius:12px; }
+.sk-bar { width:100%; height:8px; }
+.sk-w-22 { width:22%; }
+.sk-w-30 { width:30%; }
+.sk-w-40 { width:40%; }
+.sk-w-55 { width:55%; }
+.sk-w-70 { width:70%; }
+.sk-w-90 { width:90%; }
+.skeleton-hero { --skeleton-base:color-mix(in srgb,var(--on) 20%,var(--primary)); --skeleton-shine:color-mix(in srgb,var(--on) 35%,var(--primary)); }
+.sk-picker {
+  display:grid; grid-auto-flow:column; grid-template-rows:repeat(3,64px);
+  grid-auto-columns:minmax(138px,44%); gap:8px; overflow:hidden;
+}
+.sk-choice { display:flex; align-items:center; gap:8px; border:1px solid var(--line); border-radius:13px; padding:6px; }
+.sk-icon { width:33px; height:33px; border-radius:11px; }
+button[aria-busy="true"] { position:relative; overflow:hidden; color:transparent; background:var(--skeleton-base); border-color:var(--skeleton-base); opacity:1; }
+button[aria-busy="true"]::after {
+  content:""; position:absolute; inset:0;
+  background:linear-gradient(100deg,var(--skeleton-base) 25%,var(--skeleton-shine) 45%,var(--skeleton-base) 65%);
+  background-size:220% 100%; animation:skeleton-shimmer 1.5s ease-in-out infinite;
+}
+@media (prefers-reduced-motion:reduce) {
+  .skeleton,button[aria-busy="true"]::after { animation:none; }
+}
 html { background:var(--bg); }
 body { margin:0; color:var(--ink); font-size:15px; line-height:1.45; }
 button,input,select { font:inherit; color:inherit; }
@@ -196,8 +247,6 @@ input[type="date"] { padding:9px 5px; }
   .invoice { border:0; box-shadow:none; font-size:14px; }
 }
 @media (prefers-reduced-motion:reduce) { * { scroll-behavior:auto!important; } }
-.qty-actions { display:flex; align-items:center; gap:6px; }
-.qty-actions button { width:40px; height:40px; min-height:40px; padding:0; margin:0; font-size:20px; }
 input,select,button { scroll-margin-top:85px; scroll-margin-bottom:145px; }
 .bill-step-heading { display:flex; flex-direction:column; gap:2px; }
 .fruit-carousel {
@@ -256,3 +305,66 @@ html:has(dialog[open]) { overflow:hidden; }
 .invoice-bottom .invoice-sign { margin-top:0; }
 .invoice th:first-child,.invoice td:first-child { width:22px; text-align:left; }
 .invoice th:nth-child(2),.invoice td:nth-child(2) { text-align:left; }
+.bill-quantity-row {
+  display:grid; grid-template-columns:minmax(49px,.9fr) 35px minmax(40px,1fr) 35px minmax(72px,1.4fr);
+  align-items:center; gap:6px;
+}
+.bill-quantity-row .qty-button { min-height:46px; width:100%; padding:0; font-size:20px; }
+.bill-quantity-row input { min-height:46px; padding:6px 3px; text-align:center; }
+.bill-unit-select > label {
+  position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden;
+  clip:rect(0,0,0,0); white-space:nowrap;
+}
+.bill-unit-select .select-trigger { min-height:46px; padding:6px; gap:2px; }
+.bill-unit-select .select-trigger svg { width:15px; height:15px; }
+.bill-price-row { display:grid; grid-template-columns:minmax(49px,.9fr) minmax(0,4.8fr); align-items:center; gap:6px; }
+.bill-price-row input { text-align:center; }
+.bill-line-wrap { display:grid; grid-template-rows:1fr; }
+.bill-line-clip { min-height:0; }
+.bill-line-wrap.is-entering .bill-line-clip { overflow:hidden; }
+.bill-line-wrap.is-entering {
+  animation:bill-line-expand .38s cubic-bezier(.2,.8,.2,1) both;
+  transform-origin:top center;
+}
+@keyframes bill-line-expand {
+  from { grid-template-rows:0fr; opacity:0; transform:translateY(-8px) scale(.985); }
+  to { grid-template-rows:1fr; opacity:1; transform:translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion:reduce) {
+  .bill-line-wrap.is-entering { animation:none; }
+}
+.swipe-list { display:flex; flex-direction:column; margin-bottom:-6px; }
+.swipe-bill {
+  display:grid; grid-template-rows:1fr; margin-bottom:2px; touch-action:pan-y;
+  --swipe-color:var(--archive-action); --swipe-exit:calc(100% + 24px); --swipe-tilt:8deg;
+  transition:grid-template-rows .24s ease .12s, margin-bottom .24s ease .12s;
+}
+.swipe-bill.is-archived {
+  --swipe-color:var(--restore-action); --swipe-exit:calc(-100% - 24px); --swipe-tilt:-8deg;
+}
+.swipe-clip { min-height:0; overflow:hidden; }
+.swipe-stage { position:relative; padding:4px 2px 6px; }
+.swipe-reveal {
+  position:absolute; inset:4px 2px 6px; display:flex; justify-content:flex-start; align-items:center; gap:8px;
+  padding:0 16px; color:var(--swipe-ink); font-weight:700; background:var(--swipe-color); border-radius:18px;
+}
+.is-archived .swipe-reveal { justify-content:flex-end; }
+.swipe-content {
+  position:relative; display:flex; align-items:center; background:var(--card);
+  border:1px solid var(--line); border-radius:18px; box-shadow:0 3px 10px #17213b18;
+  transition:transform .3s cubic-bezier(.2,.8,.2,1), box-shadow .2s ease;
+  user-select:none;
+}
+.swipe-content.is-dragging { transition:none; box-shadow:0 8px 20px #17213b35; }
+.swipe-bill.is-leaving { grid-template-rows:0fr; margin-bottom:0; pointer-events:none; }
+.is-leaving .swipe-content {
+  transform:translate3d(var(--swipe-exit),-8px,0) rotate(var(--swipe-tilt)) scale(.96);
+  box-shadow:0 10px 24px #17213b35;
+  transition:transform .32s cubic-bezier(.4,0,.9,.55), box-shadow .2s ease;
+}
+.is-leaving .swipe-reveal { opacity:0; transition:opacity .18s ease .14s; }
+.swipe-content .bill-link { flex:1; min-width:0; padding:15px; }
+.swipe-bill:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+@media (prefers-reduced-motion:reduce) {
+  .swipe-bill,.swipe-content,.is-leaving .swipe-content,.is-leaving .swipe-reveal { transition:none; }
+}

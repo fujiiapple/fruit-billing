@@ -6,13 +6,13 @@ export const metadata: Metadata = {
   manifest: '/manifest.webmanifest',
   icons: {
     icon: [
-      { url:'/brand/navy/favicon-32.png', type:'image/png', sizes:'32x32' },
-      { url:'/brand/navy/mark.svg', type:'image/svg+xml', sizes:'any' }
+      { url:'/brand/berry/favicon-32.png', type:'image/png', sizes:'32x32' },
+      { url:'/brand/berry/mark.svg', type:'image/svg+xml', sizes:'any' }
     ],
-    apple: [{ url:'/brand/navy/apple-touch-icon.png', sizes:'180x180' }]
+    apple: [{ url:'/brand/berry/apple-touch-icon.png', sizes:'180x180' }]
   }
 };
-export const viewport:Viewport = { themeColor:'#23345c' };
+export const viewport:Viewport = { themeColor:'#a3254f' };
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return <html lang="en"><body>{children}</body></html>;
 }

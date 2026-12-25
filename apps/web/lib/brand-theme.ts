@@ -1,10 +1,10 @@
 import palettes from '../brand-themes.json';
 
 export type BrandColor = keyof typeof palettes;
-export const brandColors = Object.keys(palettes) as BrandColor[];
+export const brandColors:BrandColor[] = ['berry', ...Object.keys(palettes).filter(c=>c!=='berry') as BrandColor[]];
 
 export function brandColor(value: string | null): BrandColor {
-  return value && Object.hasOwn(palettes, value) ? value as BrandColor : 'navy';
+  return value && Object.hasOwn(palettes, value) ? value as BrandColor : 'berry';
 }
 
 export function brandThemeId(color: BrandColor, dark: boolean) {

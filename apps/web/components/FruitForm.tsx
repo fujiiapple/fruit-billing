@@ -32,9 +32,10 @@ export default function FruitForm({ group, onSaved, onCancel, onBusyChange }: {
     : []);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
+  const [photoLoading,setPhotoLoading]=useState(false);
   return <form className="stack" onSubmit={async e => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || photoLoading) return;
     const names=new Set([name,'Regular',...(group?.aliases || [])].map(n=>n.trim().toLowerCase()));
     for (const c of categories) {
       const key=c.name.trim().toLowerCase();
@@ -55,14 +56,17 @@ export default function FruitForm({ group, onSaved, onCancel, onBusyChange }: {
     <label>Fruit name<input required maxLength={100} value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Apple" disabled={busy}/></label>
     <SelectField label="Default unit" value={unit} onChange={setUnit} disabled={busy} options={UNITS.map(u=>({value:u,label:u}))}/>
     <label className="check-label"><input type="checkbox" checked={common} onChange={e=>setCommon(e.target.checked)} disabled={busy}/> Show in common fruits</label>
-    <label>Photo (optional)<input type="file" accept="image/*" disabled={busy} onChange={async e=>{
+    <label>Photo (optional)<input type="file" accept="image/*" disabled={busy || photoLoading} onChange={async e=>{
       const file=e.target.files?.[0]; if (!file) return;
+      setPhotoLoading(true); onBusyChange(true);
       try { setPhoto(await readPhoto(file)); setError(''); } catch (err) { setError((err as Error).message); }
+      finally { setPhotoLoading(false); onBusyChange(false); }
     }}/></label>
-    {(photo === undefined ? fruit?.photo : photo) && <img className="photo-preview" src={photo ?? fruit?.photo} alt="Fruit preview"/>}
+    {photoLoading?<span role="status" className="skeleton photo-preview"><span className="sr-only">Loading photo…</span></span>
+      :(photo === undefined ? fruit?.photo : photo) && <img className="photo-preview" src={photo ?? fruit?.photo} alt="Fruit preview"/>}
     {fruit?.photo && <button type="button" className="secondary" disabled={busy} onClick={()=>setPhoto('')}>Remove photo</button>}
     {error && <p role="alert" className="error">{error}</p>}
-    <button className="primary" disabled={busy}>{busy?'Saving…':'Save'}</button>
-    <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Cancel</button>
+    <button className="primary" aria-busy={busy} disabled={busy || photoLoading}>{busy?'Saving…':'Save'}</button>
+    <button type="button" className="secondary" disabled={busy || photoLoading} onClick={onCancel}>Cancel</button>
   </form>;
 }

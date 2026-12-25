@@ -180,9 +180,6 @@ export class BillingRepository {
       const fruits = await client.query(fruitSelect + ' WHERE f.id = ANY($1::uuid[])', [input.items.map(i => i.fruitId)]);
       const byId = new Map(fruits.rows.map(f => [f.id, f]));
       if (input.items.some(i => !byId.has(i.fruitId.toLowerCase()))) throw new HttpError(400, 'A selected fruit no longer exists.');
-      if (input.items.some(i=>byId.get(i.fruitId.toLowerCase()).unit!==i.unit)) {
-        throw new HttpError(409,'A fruit unit has changed. Refresh the fruit list and try again.');
-      }
       const s = await client.query('SELECT * FROM shop WHERE id=1');
       const issuedAt=this.now(), date=businessDate(issuedAt), year=Number(date.slice(0,4));
       const counter=await client.query(
@@ -239,20 +236,21 @@ export class BillingRepository {
     ]);
     return { items: rows.rows.map(summary), total: Number(count.rows[0].n) };
   }
-  async sales(from:string, to:string) {
-    const args = [from,to];
+  async sales(from:string, to:string, includeArchived=false) {
+    const args = [from,to,includeArchived];
+    const filter='b.business_date BETWEEN $1::date AND $2::date AND ($3::boolean OR b.archived_at IS NULL)';
     const client=await this.pool.connect();
     let transaction=false;
     try {
       // Keep every part of the report on the same snapshot as new bills arrive.
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY'); transaction=true;
-      const totals=await client.query('SELECT count(*) AS bills, COALESCE(sum(total_paise),0) AS total, count(DISTINCT lower(btrim(customer))) AS customers FROM bills WHERE business_date BETWEEN $1::date AND $2::date', args);
-      const daily=await client.query("SELECT to_char(business_date,'YYYY-MM-DD') AS date, count(*) AS bills, sum(total_paise) AS total FROM bills WHERE business_date BETWEEN $1::date AND $2::date GROUP BY business_date ORDER BY business_date", args);
-      const fruitRows=await client.query('SELECT fruit_name AS name, category_name, unit, sum(quantity) AS quantity, sum(amount_paise) AS total FROM bill_items i JOIN bills b ON b.id=i.bill_id WHERE b.business_date BETWEEN $1::date AND $2::date GROUP BY fruit_name,category_name,unit ORDER BY sum(amount_paise) DESC', args);
-      const customers=await client.query('SELECT min(btrim(customer)) AS name, sum(total_paise) AS total FROM bills WHERE business_date BETWEEN $1::date AND $2::date GROUP BY lower(btrim(customer)) ORDER BY sum(total_paise) DESC, min(btrim(customer)) LIMIT 10', args);
+      const totals=await client.query('SELECT count(*) AS bills, COALESCE(sum(b.total_paise),0) AS total, count(DISTINCT lower(btrim(b.customer))) AS customers FROM bills b WHERE '+filter, args);
+      const daily=await client.query("SELECT to_char(b.business_date,'YYYY-MM-DD') AS date, count(*) AS bills, sum(b.total_paise) AS total FROM bills b WHERE "+filter+' GROUP BY b.business_date ORDER BY b.business_date', args);
+      const fruitRows=await client.query('SELECT i.fruit_name AS name, i.category_name, i.unit, sum(i.quantity) AS quantity, sum(i.amount_paise) AS total FROM bill_items i JOIN bills b ON b.id=i.bill_id WHERE '+filter+' GROUP BY i.fruit_name,i.category_name,i.unit ORDER BY sum(i.amount_paise) DESC', args);
+      const customers=await client.query('SELECT min(btrim(b.customer)) AS name, sum(b.total_paise) AS total FROM bills b WHERE '+filter+' GROUP BY lower(btrim(b.customer)) ORDER BY sum(b.total_paise) DESC, min(btrim(b.customer)) LIMIT 10', args);
       await client.query('COMMIT'); transaction=false;
       const t=totals.rows[0];
-      return { from,to, total: moneyString(Number(t.total)), bills: Number(t.bills), customers: Number(t.customers),
+      return { from,to,includeArchived, total: moneyString(Number(t.total)), bills: Number(t.bills), customers: Number(t.customers),
         daily: daily.rows.map(r => ({ date:r.date,bills:Number(r.bills),total:moneyString(Number(r.total)) })),
         fruits: fruitRows.rows.map(r => ({ name:r.name,categoryName:r.category_name || '',unit:r.unit,quantity:String(Number(r.quantity)),total:moneyString(Number(r.total)) })),
         customersList: customers.rows.map(r => ({ name:r.name,total:moneyString(Number(r.total)) })) };

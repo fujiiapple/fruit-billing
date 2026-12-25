@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#23345c">
-  <link rel="icon" type="image/svg+xml" href="/brand/navy/mark.svg">
+  <meta name="theme-color" content="#a3254f">
+  <link rel="icon" type="image/svg+xml" href="/brand/berry/mark.svg">
   <title>Offline · Gupta Fruit Center</title>
   <script>
     try {
       const colors = ['navy', 'orange', 'plum', 'berry', 'ocean'];
       const stored = localStorage.getItem('fruit-color');
-      const color = colors.includes(stored) ? stored : 'navy';
+      const color = colors.includes(stored) ? stored : 'berry';
       const dark = localStorage.getItem('fruit-theme') === 'dark';
       const id = color + (dark ? '-dark' : '');
       document.querySelector('link[rel="icon"]').href = '/brand/' + id + '/mark.svg';
@@ -26,7 +26,7 @@
     } catch {}
   </script>
   <style>
-    :root { --brand:#23345c; }
+    :root { --brand:#a3254f; }
     body { margin:0; min-height:100vh; display:grid; place-items:center; background:#f5f6f9; color:#17213b; font:16px system-ui,sans-serif; }
     main { margin:20px; padding:24px; max-width:360px; border-radius:18px; background:white; }
     .dark body { background:#10141e; color:#f1f4fa; }
@@ -37,7 +37,7 @@
 </head>
 <body>
   <main>
-    <img id="brand-mark" src="/brand/navy/mark.svg" width="48" height="48" alt="">
+    <img id="brand-mark" src="/brand/berry/mark.svg" width="48" height="48" alt="">
     <h1>You're offline</h1>
     <p>Connect to the internet to access bills and fruit details.</p>
     <button type="button" onclick="location.reload()">Try again</button>

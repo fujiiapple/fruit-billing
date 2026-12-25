@@ -63,10 +63,10 @@ export default function DownloadInvoice({ id, customer }: { id:string; customer:
     } finally {setBusy(null);}
   }
   return <>
-    <button type="button" className="primary" disabled={!!busy} onClick={()=>void download()}>
+    <button type="button" className="primary" aria-busy={busy==='download'} disabled={!!busy} onClick={()=>void download()}>
       <Icon name="down" size={18}/>{busy==='download'?'Preparing PDF…':'Download PDF'}
     </button>
-    <button type="button" className="secondary" disabled={!!busy} onClick={()=>void share()}>
+    <button type="button" className="secondary" aria-busy={busy==='share'} disabled={!!busy} onClick={()=>void share()}>
       <Icon name="share" size={18}/>{busy==='share'?'Preparing…':'Share PDF'}
     </button>
     {message && <p role="status" className="muted">{message}</p>}

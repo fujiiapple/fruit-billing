@@ -1,4 +1,4 @@
-const OFFLINE_CACHE = 'fruit-billing-offline-v2';
+const OFFLINE_CACHE = 'fruit-billing-offline-v3';
 const BRAND_MARKS = ['navy', 'orange', 'plum', 'berry', 'ocean']
   .flatMap(color => ['/brand/' + color + '/mark.svg', '/brand/' + color + '-dark/mark.svg']);
 

@@ -6,6 +6,13 @@ const palettes = JSON.parse(await readFile(new URL('../brand-themes.json', impor
 const publicDir = new URL('../public/', import.meta.url);
 const read = path => readFile(new URL(path.replace(/^\//, ''), publicDir));
 
+test('default app assets use the Berry theme', async () => {
+  const manifest=JSON.parse(await read('manifest.webmanifest'));
+  assert.equal(manifest.theme_color,palettes.berry.background);
+  assert.deepEqual(await read('fruit-billing-mark.svg'),await read('brand/berry/mark.svg'));
+  assert.deepEqual(await read('app-icon-512.png'),await read('brand/berry/icon-512.png'));
+});
+
 test('every theme has matching logos, manifest and install icons', async () => {
   for (const [color, palette] of Object.entries(palettes)) {
     for (const dark of [false, true]) {
