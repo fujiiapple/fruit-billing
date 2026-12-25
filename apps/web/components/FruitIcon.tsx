@@ -6,7 +6,7 @@ const symbols: Record<string,string> = {
   lemon:'🍋', coconut:'🥥', avocado:'🥑', papaya:'🍈', blueberry:'🫐'
 };
 export default function FruitIcon({ fruit,name }: { fruit:Fruit; name?:string }) {
-  const symbol=symbols[(name || fruit.categoryName || fruit.name).toLowerCase()];
+  const symbol=symbols[(name || fruit.varietyName || fruit.name).toLowerCase()];
   return <span className="fruit-icon" aria-hidden="true">{fruit.photo
     ? <img src={fruit.photo} alt=""/>
     : symbol || <Icon name="fruit" size={20}/>}</span>;

@@ -13,7 +13,7 @@ test('PostgreSQL concurrent bill numbering and retries', {skip:!process.env.TEST
   try {
     await admin.query('CREATE SCHEMA '+schema); created=true;
     pool=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL,options:'-c search_path='+schema});
-    for (const file of ['001_initial.sql','002_fruit_categories.sql','003_bill_category_snapshot.sql','004_common_fruits.sql','005_include_cherry.sql','006_generic_fruit_items.sql','007_inherit_fruit_units.sql','008_yearly_bill_numbers.sql','009_archive_bills.sql']) {
+    for (const file of ['001_initial.sql','002_fruit_categories.sql','003_bill_category_snapshot.sql','004_common_fruits.sql','005_include_cherry.sql','006_generic_fruit_items.sql','007_inherit_fruit_units.sql','008_yearly_bill_numbers.sql','009_archive_bills.sql','010_rename_catalog_to_varieties.sql']) {
       await pool.query(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
     }
     const repo=new BillingRepository(pool);

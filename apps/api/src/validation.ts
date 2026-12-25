@@ -34,7 +34,7 @@ export function unitField(value:unknown):string {
 export function fruitInput(value:unknown={}):FruitInput {
   const body=objectField(value);
   return { name:textField(body.name,'Fruit name',100,true), unit:unitField(body.unit),
-    ...(body.categoryName!==undefined ? {categoryName:textField(body.categoryName,'Category',100,true)} : {}),
+    ...(body.varietyName!==undefined ? {varietyName:textField(body.varietyName,'Variety',100,true)} : {}),
     ...(body.photo!==undefined ? {photo:imageField(body.photo)} : {}) };
 }
 export function fruitGroupInput(value:unknown={}):FruitGroupInput {
@@ -46,17 +46,28 @@ export function fruitGroupInput(value:unknown={}):FruitGroupInput {
 export function fruitEditorInput(value:unknown={}):FruitEditorInput {
   const body=objectField(value), base=fruitGroupInput(body);
   const id=body.id===undefined ? undefined : uuid(body.id,'Fruit group ID');
-  if (!Array.isArray(body.categories) || body.categories.length>100) bad('Choose up to 100 categories.');
+  if (!Array.isArray(body.varieties) || body.varieties.length>100) bad('Choose up to 100 varieties.');
   const ids=new Set<string>(), names=new Set<string>();
-  const categories=body.categories.map((value:unknown)=>{
+  const varieties=body.varieties.map((value:unknown)=>{
     const c=objectField(value);
-    const categoryId=c.id===undefined ? undefined : uuid(c.id,'Category ID');
-    const name=textField(c.name,'Category name',100,true), key=name.toLowerCase();
-    if (key==='regular' || names.has(key) || (categoryId && (!id || ids.has(categoryId.toLowerCase())))) bad('Duplicate or invalid category.');
-    names.add(key); if (categoryId) ids.add(categoryId.toLowerCase());
-    return { ...(categoryId ? {id:categoryId.toLowerCase()} : {}), name };
+    const varietyId=c.id===undefined ? undefined : uuid(c.id,'Variety ID');
+    const name=textField(c.name,'Variety name',100,true), key=name.toLowerCase();
+    if (key==='regular' || names.has(key) || (varietyId && (!id || ids.has(varietyId.toLowerCase())))) bad('Duplicate or invalid variety.');
+    names.add(key); if (varietyId) ids.add(varietyId.toLowerCase());
+    return { ...(varietyId ? {id:varietyId.toLowerCase()} : {}), name };
   });
-  return {...base, ...(id ? {id} : {}), categories};
+  let deletedVarietyIds:string[]|undefined;
+  if (body.deletedVarietyIds!==undefined) {
+    if (!Array.isArray(body.deletedVarietyIds) || body.deletedVarietyIds.length>100 || (!id && body.deletedVarietyIds.length)) bad('Invalid deleted varieties.');
+    const deleted=new Set<string>();
+    deletedVarietyIds=body.deletedVarietyIds.map((value:unknown)=>{
+      const varietyId=uuid(value,'Variety ID').toLowerCase();
+      if (ids.has(varietyId) || deleted.has(varietyId)) bad('Duplicate or invalid variety.');
+      deleted.add(varietyId);
+      return varietyId;
+    });
+  }
+  return {...base, ...(id ? {id} : {}), varieties, ...(deletedVarietyIds ? {deletedVarietyIds} : {})};
 }
 export function shopInput(value:unknown={}):Shop {
   const body=objectField(value);
@@ -92,6 +103,14 @@ export function dateRange(from?:string,to?:string):void {
   if (from) dateField(from,'From');
   if (to) dateField(to,'To');
   if (from && to && from>to) bad('From must be before or equal to To.');
+}
+export function billAmountBound(value:unknown):number|undefined {
+  if (value===undefined) return undefined;
+  if (typeof value!=='string' || !/^\d{1,11}(?:\.\d{1,2})?$/.test(value)) bad('Use a valid bill amount with up to two decimal places.');
+  const [whole,fraction='']=value.split('.');
+  const paise=Number(whole)*100+Number(fraction.padEnd(2,'0'));
+  if (paise>9000000000000) bad('Bill amount is too large.');
+  return paise;
 }
 export function archiveInput(value:unknown):boolean {
   const body=objectField(value);

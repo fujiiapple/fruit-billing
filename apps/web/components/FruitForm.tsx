@@ -2,8 +2,8 @@
 import { useState } from 'react';
 import { UNITS } from '@fruit/billing';
 import { Fruit, write } from './types';
-import { categoryLabel, type FruitGroup } from './fruitCatalog';
-import FruitCategoryEditor, { type CategoryDraft } from './FruitCategoryEditor';
+import { varietyLabel, type FruitGroup } from './fruitCatalog';
+import FruitVarietyEditor, { type VarietyDraft } from './FruitVarietyEditor';
 import SelectField from './SelectField';
 
 async function readPhoto(file: File): Promise<string> {
@@ -27,9 +27,10 @@ export default function FruitForm({ group, onSaved, onCancel, onBusyChange }: {
   const [unit,setUnit]=useState(fruit?.unit || 'kg');
   const [common,setCommon]=useState(group?.common ?? true);
   const [photo,setPhoto]=useState<string | undefined>(undefined);
-  const [categories,setCategories]=useState<CategoryDraft[]>(()=>group
-    ? group.items.filter(f=>categoryLabel(f,group)!=='Regular').map(f=>({key:f.id,id:f.id,name:f.name}))
+  const [varieties,setVarieties]=useState<VarietyDraft[]>(()=>group
+    ? group.items.filter(f=>varietyLabel(f,group)!=='Regular').map(f=>({key:f.id,id:f.id,name:f.name}))
     : []);
+  const [deletedVarieties,setDeletedVarieties]=useState<VarietyDraft[]>([]);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const [photoLoading,setPhotoLoading]=useState(false);
@@ -37,9 +38,9 @@ export default function FruitForm({ group, onSaved, onCancel, onBusyChange }: {
     e.preventDefault();
     if (busy || photoLoading) return;
     const names=new Set([name,'Regular',...(group?.aliases || [])].map(n=>n.trim().toLowerCase()));
-    for (const c of categories) {
+    for (const c of varieties) {
       const key=c.name.trim().toLowerCase();
-      if (!key || names.has(key)) {setError('Enter a unique name for each category.'); return;}
+      if (!key || names.has(key)) {setError('Enter a unique name for each variety.'); return;}
       names.add(key);
     }
     setBusy(true); onBusyChange(true); setError('');
@@ -47,12 +48,18 @@ export default function FruitForm({ group, onSaved, onCancel, onBusyChange }: {
       const f=await write<Fruit>('/fruit-editor','POST',{
         ...(group ? {id:group.id} : {}), name,unit,isCommon:common,
         ...(photo !== undefined ? {photo} : {}),
-        categories:categories.map(({id,name})=>({...(id?{id}:{}),name}))
+        varieties:varieties.map(({id,name})=>({...(id?{id}:{}),name})),
+        ...(deletedVarieties.length ? {deletedVarietyIds:deletedVarieties.map(c=>c.id!)} : {})
       });
       onSaved(f);
     } catch (err) { setError((err as Error).message); } finally { setBusy(false); onBusyChange(false); }
   }}>
-    <FruitCategoryEditor categories={categories} onChange={setCategories} disabled={busy}/>
+    <FruitVarietyEditor varieties={varieties} deletedVarieties={deletedVarieties} onChange={setVarieties} disabled={busy}
+      onDelete={variety=>setDeletedVarieties(old=>[...old,variety])}
+      onRestore={variety=>{
+        setVarieties(old=>[...old,variety]);
+        setDeletedVarieties(old=>old.filter(c=>c.key!==variety.key));
+      }}/>
     <label>Fruit name<input required maxLength={100} value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Apple" disabled={busy}/></label>
     <SelectField label="Default unit" value={unit} onChange={setUnit} disabled={busy} options={UNITS.map(u=>({value:u,label:u}))}/>
     <label className="check-label"><input type="checkbox" checked={common} onChange={e=>setCommon(e.target.checked)} disabled={busy}/> Show in common fruits</label>

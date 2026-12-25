@@ -18,10 +18,10 @@ The Elysia API runs on Bun at port 4000 by default. Next.js runs on Node.js and 
 - Open **Fruits** to browse or add generic fruits. Common fruits appear first. Use **All fruits** or search to find the rest. Photos are resized before saving.
 - The catalog contains 123 generic fruits. Alternate names are searchable, and duplicate catalog entries are hidden without removing historical invoice references.
 - Open **New bill**, enter a customer or tap **Walk-in customer**, and select fruits from the three-row horizontal catalog. The catalog shows each fruit once. Search also finds alternate names and existing varieties.
-- Tap **Next** to choose each fruit’s category and enter quantity and rate. Manage special categories in **Fruits → Edit fruit → Categories**. The bill dropdown only selects existing categories. Use **Another category** to bill a second variety of the same fruit. Use **Add more** or **Back to fruits** to return to the catalog.
+- Tap **Next** to choose each fruit’s variety and enter quantity and rate. Manage special varieties in **Fruits → Edit fruit → Varieties**. The bill dropdown only selects existing varieties. Use **Another variety** to bill a second variety of the same fruit. Use **Add more** or **Back to fruits** to return to the catalog.
 - Press Enter to move from customer to fruit search, from quantity to rate, and from rate to the next item or save. The **Next item** button also works on phone keyboards without an Enter key.
 - An unfinished bill is kept in the current browser tab so refreshing the page can resume it.
-- Save the bill to open its invoice. The invoice shows the date and time in IST, including seconds. Download, share the PDF on supported mobile browsers, or print it. PDF filenames include the customer name and bill ID. Rows are numbered, and the bottom left shows the total number of line items. Regular uses the generic fruit name; a special category uses its own name.
+- Save the bill to open its invoice. The invoice shows the date and time in IST, including seconds. Download, share the PDF on supported mobile browsers, or print it. PDF filenames include the customer name and bill ID. Rows are numbered, and the bottom left shows the total number of line items. Regular uses the generic fruit name; a special variety uses its own name.
 - Use **Bills** to search by customer or RS number. **Reports** supports preset and custom date ranges.
 - Open the shop icon to edit the shop details and draw a signature. Existing invoices retain their original shop and fruit details.
 

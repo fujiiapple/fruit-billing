@@ -4,7 +4,7 @@ import { calculateLine, formatMoney, UNITS } from '@fruit/billing';
 import { Bill, Fruit, write } from './types';
 import Icon from './Icon';
 import FruitBrowser from './FruitBrowser';
-import BillCategorySelect from './BillCategorySelect';
+import BillVarietySelect from './BillVarietySelect';
 import SelectField from './SelectField';
 import { groupFruits, type FruitGroup } from './fruitCatalog';
 
@@ -55,7 +55,7 @@ export default function BillEditor({ fruits, onSaved }: {
         savedLines=saved.lines.flatMap((l:Partial<Line>)=>{
           const f=fruits.find(f=>f.id===l.fruitId);
           if (!f || typeof l.quantity!=='string' || typeof l.rate!=='string') return [];
-          return [{key:l.key || requestId(),groupId:f.categoryId,fruitId:f.id,quantity:l.quantity,rate:l.rate,
+          return [{key:l.key || requestId(),groupId:f.varietyId,fruitId:f.id,quantity:l.quantity,rate:l.rate,
             unit:l.unit && UNITS.includes(l.unit)?l.unit:f.unit}];
         });
         setLines(savedLines);
@@ -90,14 +90,14 @@ export default function BillEditor({ fruits, onSaved }: {
     window.scrollTo(0,0);
     if (step==='details') {
       const first=linesRef.current.find(l=>!l.quantity || !l.rate) || linesRef.current[0];
-      if (first) form.current?.querySelector<HTMLElement>('[id="category-'+first.key+'"]')?.focus();
+      if (first) form.current?.querySelector<HTMLElement>('[id="variety-'+first.key+'"]')?.focus();
     }
   },[step,hydrated]);
   useEffect(()=>{
     if (!entering) return;
     const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const card=document.getElementById('bill-line-'+entering);
-    document.getElementById('category-'+entering)?.focus({preventScroll:true});
+    document.getElementById('variety-'+entering)?.focus({preventScroll:true});
     const scroll=window.setTimeout(()=>{
       card?.scrollIntoView({behavior:reduced?'auto':'smooth',block:'center'});
     },reduced?0:150);
@@ -149,7 +149,7 @@ export default function BillEditor({ fruits, onSaved }: {
   async function save() {
     if (busy) return;
     if (!lines.length) { setError('Add at least one fruit.'); return; }
-    if (new Set(lines.map(l=>l.fruitId)).size!==lines.length) { setError('Choose a different category for each repeated fruit.'); return; }
+    if (new Set(lines.map(l=>l.fruitId)).size!==lines.length) { setError('Choose a different variety for each repeated fruit.'); return; }
     const invalid=amounts.findIndex(a=>!a);
     if (invalid>=0) {
       const l=lines[invalid]; setError('Enter a positive quantity and rate for every fruit.');
@@ -197,7 +197,7 @@ export default function BillEditor({ fruits, onSaved }: {
       </div>
     </>:<>
       <button type="button" className="secondary back-to-fruits" onClick={backToFruits}><Icon name="back" size={18}/> Back to fruits</button>
-      <div className="bill-step-heading"><small>Step 2 of 2 · {customer}</small><h1>Category, quantity &amp; price</h1></div>
+      <div className="bill-step-heading"><small>Step 2 of 2 · {customer}</small><h1>Variety, quantity &amp; price</h1></div>
       <div className="stack">
         {lines.map((l,i)=>{
           const group=groups.find(g=>g.id===l.groupId);
@@ -208,7 +208,7 @@ export default function BillEditor({ fruits, onSaved }: {
               <span className="bill-line-number"><span className="sr-only">Item </span>#{i+1}</span><b>{group?.name || 'Fruit'}</b>
             </div><button type="button" className="icon-button" aria-label={'Remove item '+(i+1)}
               onClick={()=>{change();setLines(old=>old.filter(x=>x.key!==l.key));}}><Icon name="close" size={18}/></button></div>
-            {group && <BillCategorySelect group={group} value={l.fruitId} id={'category-'+l.key} nextId={'qty-'+l.key}
+            {group && <BillVarietySelect group={group} value={l.fruitId} id={'variety-'+l.key} nextId={'qty-'+l.key}
               used={new Set(lines.filter(x=>x.key!==l.key && x.groupId===l.groupId).map(x=>x.fruitId))}
               onChange={f=>update(l.key,{fruitId:f.id})}/>}
             <div className="bill-quantity-row">
@@ -232,7 +232,7 @@ export default function BillEditor({ fruits, onSaved }: {
             <div className="between"><small>Amount</small><b>{formatMoney(amounts[i]?.amount || 0)}</b></div>
             {group && group.items.some(f=>!lines.some(x=>x.fruitId===f.id)) &&
               <button type="button" className="text-button" disabled={Boolean(entering) || busy}
-                onClick={()=>addAnother(group,l)}>+ Add another category</button>}
+                onClick={()=>addAnother(group,l)}>+ Add another variety</button>}
             </div></div>
           </div>;
         })}

@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
-type Option = { value:string; label:string; disabled?:boolean };
+type Option = { value:string; label:string; prefix?:string; disabled?:boolean };
 
 export default function SelectField({ label, value, options, onChange, id, nextId, className='', disabled=false }: {
   label:string; value:string; options:Option[]; onChange:(value:string)=>void;
@@ -97,7 +97,7 @@ export default function SelectField({ label, value, options, onChange, id, nextI
             if (index>=0) { e.preventDefault(); setActive(index); }
           }
         }}>
-        <span>{options[selected]?.label ?? 'Select'}</span>
+        <span>{options[selected]?.prefix ? options[selected].prefix+' ' : ''}{options[selected]?.label ?? 'Select'}</span>
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="m4 7 5 5 5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
       </button>
       {open && <div ref={list} id={listId} role="listbox" aria-label={label}
@@ -106,7 +106,7 @@ export default function SelectField({ label, value, options, onChange, id, nextI
           aria-disabled={o.disabled || undefined} className={'select-option'+(i===active?' active':'')}
           onMouseDown={e=>e.preventDefault()} onPointerMove={()=>{if(!o.disabled) setActive(i);}}
           onClick={()=>choose(i)}>
-          <span>{o.label}</span>{o.value===value && <span aria-hidden="true">✓</span>}
+          <span>{o.prefix ? o.prefix+' ' : ''}{o.label}</span>{o.value===value && <span aria-hidden="true">✓</span>}
         </div>)}
       </div>}
     </div>

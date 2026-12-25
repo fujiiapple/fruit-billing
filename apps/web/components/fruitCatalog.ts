@@ -3,10 +3,10 @@ export type FruitGroup = { id:string; name:string; aliases:string[]; common:bool
 export function groupFruits(fruits:Fruit[]):FruitGroup[] {
   const groups=new Map<string,FruitGroup>();
   for (const f of fruits) {
-    let group=groups.get(f.categoryId);
+    let group=groups.get(f.varietyId);
     if (!group) {
-      group={id:f.categoryId,name:f.categoryName,aliases:f.categoryAliases || [],common:f.categoryCommon !== false,items:[],base:f};
-      groups.set(f.categoryId,group);
+      group={id:f.varietyId,name:f.varietyName,aliases:f.varietyAliases || [],common:f.varietyCommon !== false,items:[],base:f};
+      groups.set(f.varietyId,group);
     }
     group.items.push(f);
     const generic=[group.name,...group.aliases].some(n=>n.trim().toLowerCase()===f.name.trim().toLowerCase());
@@ -22,6 +22,6 @@ export function orderedFruits(groups:FruitGroup[], query:string, all:boolean) {
   return groups.filter(g=>q?[g.name,...g.aliases,...g.items.map(f=>f.name)].some(s=>s.toLocaleLowerCase().includes(q)):all || g.common)
     .sort((a,b)=>rank(a.name)-rank(b.name) || a.name.localeCompare(b.name));
 }
-export function categoryLabel(f:Fruit, group:FruitGroup) {
+export function varietyLabel(f:Fruit, group:FruitGroup) {
   return [group.name,...group.aliases].some(n=>n.trim().toLowerCase()===f.name.trim().toLowerCase())?'Regular':f.name;
 }

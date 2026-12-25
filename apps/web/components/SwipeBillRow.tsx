@@ -3,9 +3,9 @@
 import { useId, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import Link from 'next/link';
 
-export default function SwipeBillRow({ href, archived, disabled, leaving, onAction, children }: {
+export default function SwipeBillRow({ href, archived, disabled, leaving, onAction, onOpen, children }: {
   href:string; archived:boolean; disabled:boolean; leaving:boolean;
-  onAction:()=>void; children:ReactNode;
+  onAction:()=>void; onOpen?:()=>void; children:ReactNode;
 }) {
   const gesture=useRef<{id:number; x:number; y:number; dragging:boolean}|null>(null);
   const suppressClick=useRef(false);
@@ -57,7 +57,7 @@ export default function SwipeBillRow({ href, archived, disabled, leaving, onActi
       <div className={'swipe-content'+(offset?' is-dragging':'')}
         style={leaving?undefined:{transform:'translate3d('+offset+'px,'+(-lift)+'px,0) rotate('+rotation+'deg)'}}
         aria-busy={leaving}>
-        <Link className="bill-link" href={href} draggable={false}
+        <Link className="bill-link" href={href} draggable={false} onNavigate={onOpen}
           aria-describedby={hintId} aria-keyshortcuts={archived?'ArrowLeft':'ArrowRight'}
           onKeyDown={e=>{
             if (!disabled && e.key===(archived?'ArrowLeft':'ArrowRight')) {
