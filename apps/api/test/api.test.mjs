@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
+import { createApp } from '../src/app.ts';
+import { BillingRepository } from '../src/repository.ts';
+import { inject } from './inject.mjs';
+import { invoicePdf } from '../src/pdf.ts';
+
+test('billing API with PostgreSQL-compatible SQL', async t => {
+  const db = new PGlite();
+  await db.exec(await readFile(new URL('../migrations/001_initial.sql',import.meta.url),'utf8'));
+  await db.exec("INSERT INTO fruits (name,unit) VALUES (' apple ','kg'),('Fuji Apple','kg'),('Chikoo','kg')");
+  await db.exec(await readFile(new URL('../migrations/002_fruit_categories.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/003_bill_category_snapshot.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/004_common_fruits.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/005_include_cherry.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/006_generic_fruit_items.sql',import.meta.url),'utf8'));
+  await db.exec("UPDATE fruits SET unit='box' WHERE name='Fuji Apple'");
+  await db.exec(await readFile(new URL('../migrations/007_inherit_fruit_units.sql',import.meta.url),'utf8'));
+  const query = async (sql,params=[]) => {
+    const result = await db.query(sql,params);
+    return { ...result, rowCount:result.rows.length };
+  };
+  const pool = { query, connect:async()=>({query,release(){}}) };
+  const app = createApp(new BillingRepository(pool));
+  t.after(async()=>{ await db.close(); });
+  async function call(path,method='GET',body) {
+    const r=await inject(app,'/api'+path,method,body);
+    return { status:r.status, data:JSON.parse(r.body.toString()) };
+  }
+  const fruits = (await call('/fruits')).data;
+  assert.ok(fruits.length>=120);
+  assert.equal(fruits.filter(f=>f.name.trim().toLowerCase()==='apple').length,1);
+  assert.ok(fruits.every(f=>f.categoryId && f.categoryName));
+  assert.ok(!fruits.some(f=>f.name.toLowerCase()==='rose apple'));
+  assert.equal(fruits.find(f=>f.name==='Fuji Apple').categoryId,fruits.find(f=>f.name==='Apple').categoryId);
+  assert.equal(fruits.find(f=>f.name==='Fuji Apple').unit,fruits.find(f=>f.name==='Apple').unit);
+  assert.equal(fruits.find(f=>f.name==='Chikoo').categoryName,'Sapodilla');
+  assert.equal(fruits.filter(f=>f.categoryName==='Sapodilla').length,1);
+  const apple = fruits.find(f=>f.name==='Apple');
+  const payload = { customer:'Priya Sharma', requestId:'11111111-1111-4111-8111-111111111111',
+    items:[{fruitId:apple.id,quantity:'1.25',unit:'kg',rate:'180.50'}] };
+  assert.equal(fruits.find(f=>f.name==='Apple').categoryCommon,true);
+  assert.equal(fruits.find(f=>f.name==='Abiu').categoryCommon,false);
+  let bill;
+  await t.test('create, calculate and retrieve an RS bill', async()=>{
+    const r=await call('/bills','POST',payload); assert.equal(r.status,201);
+    bill=r.data; assert.match(bill.id,/^RS-\d{6,}$/); assert.equal(bill.total,'225.63');
+    assert.equal(bill.items[0].amount,'225.63'); assert.equal(bill.items[0].categoryName,'Apple'); assert.equal(bill.shop.name,'Gupta Fruit Center');
+    assert.deepEqual((await call('/bills/'+bill.id)).data,bill);
+  });
+  await t.test('retries return the same bill without duplicating it', async()=>{
+    const r=await call('/bills','POST',payload); assert.equal(r.data.id,bill.id);
+    const list=await call('/bills?q=Priya'); assert.equal(list.data.total,1);
+    assert.equal((await call('/bills','POST',{...payload,customer:'Different customer'})).status,409);
+  });
+  await t.test('catalog and shop changes preserve issued invoices', async()=>{
+    assert.equal((await call('/fruits/'+apple.id,'PATCH',{name:'Red Apple',unit:'box',categoryName:'Pear'})).status,200);
+    assert.equal((await call('/shop','PATCH',{name:'New Shop',vendor:'RS',address:'Pune',phone:'',signature:''})).status,200);
+    const old=(await call('/bills/'+bill.id)).data;
+    assert.equal(old.items[0].name,'Apple'); assert.equal(old.items[0].categoryName,'Apple'); assert.equal(old.shop.name,'Gupta Fruit Center');
+  });
+  await t.test('fruit creation and input validation', async()=>{
+    const fruit=await call('/fruits','POST',{name:'Test Pear',unit:'piece',categoryName:'Pear'});
+    assert.equal(fruit.status,201); assert.equal(fruit.data.name,'Test Pear');
+    const variety=await call('/fruits','POST',{name:'Gala Apple',unit:'kg',categoryName:'Apple'});
+    assert.equal(variety.status,201); assert.equal(variety.data.categoryId,apple.categoryId);
+    assert.equal((await call('/fruits','POST',{name:' gala apple ',unit:'kg',categoryName:'apple'})).status,409);
+    const alias=await call('/fruits','POST',{name:'Test Chikoo',unit:'kg',categoryName:'Chikoo'});
+    assert.equal(alias.status,201); assert.equal(alias.data.categoryName,'Sapodilla');
+    assert.equal((await call('/fruits','POST',{name:'Sapodilla',unit:'kg',categoryName:'Sapodilla'})).status,409);
+    assert.equal((await call('/bills','POST',{...payload,items:[]})).status,400);
+    assert.equal((await call('/bills','POST',{...payload,items:[{...payload.items[0],rate:'-2'}]})).status,400);
+    assert.equal((await call('/bills','POST',{...payload,requestId:'22222222-2222-4222-8222-222222222222',items:[{...payload.items[0],fruitId:'22222222-2222-4222-8222-222222222222'}]})).status,400);
+    assert.equal((await call('/bills/RS-999999')).status,404);
+    assert.equal((await call('/bills?from=2026-02-30')).status,400);
+    assert.equal((await call('/reports/sales?from=2026-12-31&to=2026-01-01')).status,400);
+  });
+  await t.test('edit a generic fruit without losing its varieties', async()=>{
+    const banana=fruits.find(f=>f.name==='Banana');
+    const type=await call('/fruits','POST',{name:'Red Banana',unit:'dozen',categoryName:'Banana'});
+    assert.equal(type.status,201);
+    const renamed=await call('/fruit-categories/'+banana.categoryId,'PATCH',{name:'Banana Fruit',unit:'dozen',isCommon:false});
+    assert.equal(renamed.status,200); assert.equal(renamed.data.categoryCommon,false);
+    const updated=(await call('/fruits')).data.find(f=>f.id===type.data.id);
+    assert.equal(updated.categoryName,'Banana Fruit');
+    assert.equal((await call('/fruit-categories/'+banana.categoryId,'PATCH',{name:'Apple',unit:'kg'})).status,409);
+  });
+  await t.test('report and PDF reflect the saved invoice', async()=>{
+    const r=await call('/reports/sales?from=1900-01-01&to=9999-12-31');
+    assert.equal(r.data.total,'225.63'); assert.equal(r.data.bills,1);
+    assert.equal(r.data.fruits[0].name,'Apple');
+    const pdf=await inject(app,'/api/bills/'+bill.id+'/pdf');
+    assert.equal(pdf.status,200); assert.match(pdf.headers['content-type'],/application\/pdf/);
+    assert.equal(pdf.body.subarray(0,4).toString(),'%PDF');
+    const hindi=await invoicePdf({...bill,customer:'प्रिया शर्मा',shop:{...bill.shop,name:'गुप्ता फ्रूट सेंटर'}});
+    assert.equal(Buffer.from(hindi).subarray(0,4).toString(),'%PDF');
+  });
+  await t.test('a bill records the selected variety and its fruit', async()=>{
+    const list=(await call('/fruits')).data;
+    const variety=list.find(f=>f.name==='Gala Apple');
+    const r=await call('/bills','POST',{customer:'Walk-in',requestId:'44444444-4444-4444-8444-444444444444',
+      items:[{fruitId:variety.id,quantity:'2',rate:'100',unit:'kg'}]});
+    assert.equal(r.status,201);
+    assert.equal(r.data.items[0].name,'Gala Apple');
+    assert.equal(r.data.items[0].categoryName,'Apple');
+    assert.equal(r.data.total,'200.00');
+  });
+  await t.test('Regular prints the generic fruit name', async()=>{
+    const chikoo=fruits.find(f=>f.name==='Chikoo');
+    const r=await call('/bills','POST',{customer:'Walk-in',requestId:'55555555-5555-4555-8555-555555555555',
+      items:[{fruitId:chikoo.id,quantity:'1',rate:'80',unit:'kg'}]});
+    assert.equal(r.status,201); assert.equal(r.data.items[0].name,'Sapodilla');
+  });
+  await t.test('fruit editor saves the fruit and categories together', async()=>{
+    const created=await call('/fruit-editor','POST',{name:'Test Melon',unit:'kg',isCommon:false,
+      categories:[{name:'Golden Test Melon',unit:'piece'},{name:'Green Test Melon',unit:'box'}]});
+    assert.equal(created.status,201); assert.equal(created.data.categoryCommon,false);
+    const list=(await call('/fruits')).data.filter(f=>f.categoryId===created.data.categoryId);
+    assert.equal(list.length,3);
+    const golden=list.find(f=>f.name==='Golden Test Melon');
+    const updated=await call('/fruit-editor','POST',{id:created.data.categoryId,name:'Test Melon Fruit',unit:'dozen',isCommon:true,
+      categories:[{id:golden.id,name:'Yellow Test Melon',unit:'kg'},{name:'White Test Melon',unit:'piece'}]});
+    assert.equal(updated.status,201); assert.equal(updated.data.name,'Test Melon Fruit');
+    const after=(await call('/fruits')).data.filter(f=>f.categoryId===created.data.categoryId);
+    assert.equal(after.length,4); assert.equal(after.find(f=>f.id===golden.id).name,'Yellow Test Melon');
+    assert.ok(after.every(f=>f.unit==='dozen'));
+    const failed=await call('/fruit-editor','POST',{id:created.data.categoryId,name:'Should Roll Back',unit:'kg',
+      categories:[{name:'Purple Test Melon',unit:'kg'},{name:'White Test Melon',unit:'kg'}]});
+    assert.equal(failed.status,409);
+    const rolledBack=(await call('/fruits')).data.filter(f=>f.categoryId===created.data.categoryId);
+    assert.ok(rolledBack.every(f=>f.categoryName==='Test Melon Fruit'));
+    assert.ok(!rolledBack.some(f=>f.name==='Purple Test Melon'));
+    assert.equal((await call('/fruit-editor','POST',{name:'Invalid Test',unit:'kg',categories:[{name:'Regular',unit:'kg'}]})).status,400);
+    const billed=await call('/bills','POST',{customer:'Unit test',requestId:'66666666-6666-4666-8666-666666666666',
+      items:[{fruitId:golden.id,quantity:'1',rate:'50',unit:'dozen'}]});
+    assert.equal(billed.status,201); assert.equal(billed.data.items[0].unit,'dozen');
+    assert.equal((await call('/bills','POST',{customer:'Unit test',requestId:'77777777-7777-4777-8777-777777777777',
+      items:[{fruitId:golden.id,quantity:'1',rate:'50',unit:'kg'}]})).status,409);
+    const added=await call('/fruits','POST',{name:'Blue Test Melon',unit:'box',categoryName:'Test Melon Fruit'});
+    assert.equal(added.data.unit,'dozen');
+    assert.equal((await call('/fruit-categories/'+created.data.categoryId,'PATCH',{name:'Test Melon Fruit',unit:'box'})).status,200);
+    assert.ok((await call('/fruits')).data.filter(f=>f.categoryId===created.data.categoryId).every(f=>f.unit==='box'));
+    assert.equal((await call('/bills/'+billed.data.id)).data.items[0].unit,'dozen');
+  });
+});

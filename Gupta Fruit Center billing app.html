@@ -1,0 +1,139 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gupta Fruit Center billing app</title>
+<meta name="claude:search" content="A clickable prototype of a fruit shop billing app with a clean, elegant style and light and dark modes. Add fruits, make bills, sign them and browse saved bills.">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--ink:#141a29;--mute:#667085;--line:#e4e7ec;--main:#1e2a4a;--on:#fff;--acc:#b85c00;--tile:#f2f4f7;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+:root[data-theme=dark]{--bg:#0e121b;--card:#171d29;--ink:#edf0f5;--mute:#98a2b3;--line:#2a3242;--main:#c3d0f5;--on:#111827;--acc:#f0a44b;--tile:#232b3a;color-scheme:dark}
+*{box-sizing:border-box;margin:0;font-family:'Plus Jakarta Sans',sans-serif}
+body{background:var(--bg);color:var(--ink);max-width:420px;margin:auto;padding:14px 16px 110px;font-size:14px}
+h1{font-size:22px;margin:18px 0 10px;letter-spacing:-.02em}h2{font-size:15px;margin:22px 0 8px}small{color:var(--mute);font-size:12px}
+button,input,select{font-size:15px;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:12px}
+button{padding:8px 13px;font-weight:700;cursor:pointer}input,select{width:100%;min-height:48px;padding:10px 12px;margin:4px 0}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+svg{width:22px;height:22px;display:block;margin:auto;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.top{display:flex;align-items:center;gap:10px;position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--card);border-bottom:1px solid var(--line);margin:-14px -16px 0;padding:12px 16px}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--card);z-index:6}
+.logo{width:40px;height:40px;border-radius:12px;background:var(--main);color:var(--on);display:grid;place-items:center}
+.name{flex:1;line-height:1.3}.name b,.name small{display:block}.round,#mode{width:40px;height:40px;padding:0}
+nav{position:fixed;bottom:0;left:0;right:0;max-width:420px;margin:auto;z-index:5;display:flex;background:var(--card);border-top:1px solid var(--line);padding:8px 6px calc(8px + env(safe-area-inset-bottom,0px))}
+nav button{flex:1;border:0;background:none;color:var(--mute);font-size:11px;padding:4px}nav button.on{color:var(--main)}nav button.on svg{stroke-width:2.4}
+nav button:nth-child(3){color:var(--main)}nav button:nth-child(3) svg{width:46px;height:46px;padding:12px;margin-top:-26px;border-radius:16px;background:var(--main);color:var(--on);border:3px solid var(--card)}
+.hero{background:var(--main);color:var(--on);border-radius:18px;padding:18px;margin-top:16px}.hero h1{font-size:34px;margin:2px 0}
+.quick{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}.quick button{padding:14px 4px}.quick svg{width:28px;height:28px;margin-bottom:6px;color:var(--acc)}
+.strip{display:flex;gap:8px;overflow-x:auto}.strip div{flex:none;width:96px;text-align:center;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px 6px;font-weight:700}.strip span{display:block;font-size:34px;margin:auto}
+.card,.item{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin:8px 0}
+.row{display:flex;gap:10px;align-items:center}.row>span:nth-child(2){flex:1}
+.pic{flex:none;width:44px;height:44px;border-radius:12px;background:var(--tile);display:grid;place-items:center;font-size:24px;overflow:hidden}.pic img{width:100%;height:100%;object-fit:cover}
+.grid{display:grid;gap:8px;margin:8px 0;grid-template-columns:1fr 1fr}.grid .card{margin:0}.grid.pick{grid-template-columns:repeat(3,1fr)}.grid .card h1{margin:2px 0 0}
+.tile{text-align:center;padding:12px 4px}.tile i{display:block;font-style:normal;font-size:40px}.tile img{width:52px;height:52px;border-radius:14px;object-fit:cover}.tile span{display:block}.tile.sel{border:2px solid var(--main);background:var(--tile)}
+.step{display:flex;gap:10px;align-items:center}.step em{font-style:normal;font-size:12px;width:24px;height:24px;border-radius:8px;background:var(--main);color:var(--on);display:grid;place-items:center}
+.chips{display:flex;gap:6px;overflow-x:auto}.chips button{flex:none;font-weight:500;font-size:13px}
+.big{width:100%;padding:14px;margin-top:10px;background:var(--main);color:var(--on);border-color:var(--main)}
+.item{border-left:4px solid #e8960c}.item.done{border-left-color:var(--main)}.state{display:block}.state::before{content:"Needs quantity and price";color:var(--acc)}.done .state::before{content:"✓ Ready";color:var(--mute)}.amt{font-size:17px}
+.f{display:flex;gap:6px;align-items:center;margin-top:8px}.f>span{width:66px;flex:none;font-size:12px;color:var(--mute)}.f input,.f select{margin:0;min-width:0;min-height:44px}.f input{text-align:center;font-weight:700;font-size:17px}.f select{width:86px;flex:none}.f button{flex:none;width:44px;height:44px;padding:0;font-size:20px;background:var(--tile)}
+.pay{position:sticky;bottom:calc(80px + env(safe-area-inset-bottom,0px));z-index:4;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:10px 14px;margin-top:14px;box-shadow:0 6px 20px #10182820}.pay small{display:block}.pay b{font-size:24px}.pay button{background:var(--main);color:var(--on);padding:13px 22px}.pay p{width:100%;color:var(--acc)}
+.seg{display:flex;gap:6px}.seg button{flex:1;padding:8px 2px}.seg .on{background:var(--main);color:var(--on)}
+.chart{display:flex;gap:8px;align-items:flex-end;text-align:center}.chart div{flex:1}.chart i{display:block;min-height:3px;background:var(--main);border-radius:5px 5px 0 0}
+.meter{margin:8px 0}.meter i{display:block;height:5px;border-radius:5px;background:var(--main)}
+canvas{width:100%;height:100px;background:#fff;border:1px solid var(--line);border-radius:12px;touch-action:none}
+.inv{background:#fff;color:#141a29;border:1px solid #d9dde5;border-radius:6px;padding:18px 16px;margin-top:16px;font-size:12px}.inv small{color:#667085}
+.inv header{border-bottom:2px solid #141a29;padding-bottom:12px}.inv h3{font-size:20px}.inv header p{color:#525b6b;margin-top:2px}
+.meta{display:flex;justify-content:space-between;gap:10px;padding:12px 0;color:#667085}.meta span:last-child{text-align:right}.meta b{display:block;color:#141a29;font-size:14px}
+.inv table{width:100%;border-collapse:collapse}.inv th{color:#667085;font-size:11px;border-top:1px solid #d9dde5}.inv td,.inv th{padding:9px 3px;text-align:right;border-bottom:1px solid #d9dde5}.inv td:nth-child(-n+2),.inv th:nth-child(-n+2){text-align:left}
+.grand{display:flex;justify-content:space-between;align-items:center;padding:12px 3px 4px;font-weight:700;font-size:14px}.grand b{font-size:22px}.words{color:#667085}
+.sign{display:flex;justify-content:space-between;align-items:flex-end;padding:22px 0 14px}.sign div{text-align:right}.sign img{height:44px;display:block;margin-left:auto}.sign span{display:block;border-top:1px solid #98a2b3;padding-top:4px}
+.inv footer{border-top:1px solid #d9dde5;padding-top:12px;text-align:center;color:#525b6b}
+.pop{animation:in .2s ease-out}@keyframes in{from{opacity:0;transform:translateY(5px)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+:root{--brand:#1e2a4a;--tile:#eef1f7}
+:root[data-c=navy]{--main:#1e2a4a;--brand:#1e2a4a;--bg:#f7f8fa;--tile:#eef1f7}
+:root[data-theme=dark][data-c=navy]{--main:#c3d0f5;--bg:#0e121b;--tile:#232b3a}
+:root[data-c=orange]{--main:#b84a06;--brand:#b84a06;--bg:#fffaf6;--tile:#fff0e4}
+:root[data-theme=dark][data-c=orange]{--main:#ffab6e;--bg:#0e121b;--tile:#3a2a20}
+:root[data-c=plum]{--main:#5b2a6e;--brand:#5b2a6e;--bg:#faf8fb;--tile:#f4ecf7}
+:root[data-theme=dark][data-c=plum]{--main:#d9b3ea;--bg:#0e121b;--tile:#302639}
+:root[data-c=berry]{--main:#a3244d;--brand:#a3244d;--bg:#fdf8f9;--tile:#fbeaef}
+:root[data-theme=dark][data-c=berry]{--main:#f5a3bc;--bg:#0e121b;--tile:#39222b}
+:root[data-c=ocean]{--main:#14558f;--brand:#14558f;--bg:#f6f9fc;--tile:#e8f1fa}
+:root[data-theme=dark][data-c=ocean]{--main:#9fcdf5;--bg:#0e121b;--tile:#1f2e3f}
+:root[data-theme=dark]{--tile:#232b3a}
+.quick svg,nav button.on,.top .round svg,#mode svg,#pal svg{color:var(--main)}.pic,.tile,.strip div{background:var(--tile)}.tile.sel{border-color:var(--main)}
+#pal{width:40px;height:40px;padding:0}.top{gap:6px}
+#sw{position:absolute;top:100%;right:12px;display:flex;gap:8px;padding:10px;background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 10px 24px #10182833}#sw[hidden]{display:none}
+#sw button{border:0;background:none;padding:2px;font-size:11px}#sw i{display:block;width:36px;height:36px;border-radius:50%;margin:0 auto 4px;border:3px solid var(--card)}#sw .on i{box-shadow:0 0 0 2px var(--ink)}
+.inv header{border-bottom-color:var(--brand)}.inv h3,.grand b{color:var(--brand)}
+</style></head><body>
+<header class="top"><span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8c-9-4-9 12-2 12l2-1 2 1c7 0 7-16-2-12zm0 0c0-3 1-5 4-5"/></svg></span><span class="name"><b class="brand" id="hs">Gupta Fruit Center</b><small id="ho">RS Fruits</small></span><button class="round" data-go="shop" aria-label="Shop details"><svg viewBox="0 0 24 24"><path d="M4 10v10h16V10M3 10l2-6h14l2 6zM10 20v-5h4v5"/></svg></button><button id="pal" aria-label="Choose colour"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 100 18c2 0 2-1.500 1.500-2.500-.5-1.500.5-2.500 2-2.500H18a3 3 0 003-3c0-6-4-10-9-10zM7.5 11h.01M11 7.5h.01M15.5 8.5h.01"/></svg></button><button id="mode" aria-label="Switch light or dark mode"><svg viewBox="0 0 24 24"><path d="M20 14A8 8 0 0110 4a8 8 0 1010 10z"/></svg></button><div id="sw" hidden><button data-c="navy"><i style="background:#1e2a4a"></i>Navy</button><button data-c="orange"><i style="background:#b84a06"></i>Orange</button><button data-c="plum"><i style="background:#5b2a6e"></i>Plum</button><button data-c="berry"><i style="background:#a3244d"></i>Berry</button><button data-c="ocean"><i style="background:#14558f"></i>Ocean</button></div></header>
+<main id="app"></main><nav id="nav"></nav>
+<script>
+let shop='Gupta Fruit Center',owner='RS Fruits',sign='',view='home',q='',cust='',cart={},sel=new Set,open=null,no=103;
+let fruits=[['Apple','🍎','kg'],['Banana','🍌','dozen'],['Orange','🍊','kg'],['Watermelon','🍉','kg'],['Cherry','🍒','kg'],['Mango','🥭','kg'],['Kiwi','🥝','piece'],['Grapes','🍇','kg'],['Pineapple','🍍','piece']];
+let bills=[{id:'GFC-0102',c:'Priya Sharma',d:'23/12/2026',items:[['Apple',2,180,'kg'],['Banana',1,60,'dozen']]},{id:'GFC-0101',c:'Amit Verma',d:'22/12/2026',items:[['Cherry',.5,600,'kg']]},{id:'GFC-0100',c:'Neha Singh',d:'20/12/2026',items:[['Mango',3,160,'kg'],['Kiwi',6,30,'piece']]},{id:'GFC-0099',c:'Priya Sharma',d:'18/12/2026',items:[['Grapes',2,110,'kg'],['Apple',1,170,'kg']]}];
+const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt()+';');
+const sum=items=>items.reduce((t,i)=>t+i[1]*i[2],0),rs=n=>'₹'+Math.round(n*100)/100;
+const pic=f=>f[1].startsWith('data:')?`<img src="${f[1]}" alt="">`:f[1];
+const tint=()=>'var(--tile)';
+const match=()=>fruits.map((f,i)=>[f,i]).filter(([f])=>f[0].toLowerCase().includes(q.toLowerCase()));
+const list=()=>view=='fruits'?match().map(([f])=>`<div class="card tile pop" style="--t:${tint(fruits.indexOf(f))}"><i>${pic(f)}</i><span><b>${esc(f[0])}</b><br><small>Sold by ${f[2]}</small></span></div>`).join('')
+:view=='bill'?match().map(([f,i])=>`<button style="--t:${tint(i)}" class="card tile ${sel.has(i)?'sel':''}" data-pick="${i}" aria-pressed="${sel.has(i)}"><i>${pic(f)}</i><span>${esc(f[0])}${sel.has(i)?' ✓':''}</span></button>`).join('')
+:bills.filter(b=>(b.id+b.c).toLowerCase().includes(q.toLowerCase())).map(b=>`<div class="card row pop" data-open="${b.id}"><span class="pic">${esc(b.c[0])}</span><span><b>${esc(b.c)}</b><br>${b.id}, ${b.d}</span><b>${rs(sum(b.items))}</b></div>`).join('')||'<p class="card">No bill found. Try another name or bill number.</p>';
+const search=p=>`<input id="q" placeholder="${p}" value="${esc(q)}">`;
+const lines=()=>Object.entries(cart).map(([i,c])=>[fruits[i][0],+c.q,+c.p,c.u]);
+const opts=u=>['kg','dozen','piece','box'].map(x=>`<option ${x==u?'selected':''}>${x}</option>`).join('');
+const ready=c=>c.q>0&&c.p>0;
+const row=([i,c])=>`<div class="item ${ready(c)?'done':''}" id="r${i}" style="--t:${tint(+i)}"><div class="row"><span class="pic">${pic(fruits[i])}</span><span><b>${esc(fruits[i][0])}</b><small class="state"></small></span><b class="amt" id="a${i}">${rs(c.q*c.p)}</b><button data-rm="${i}" aria-label="Remove">✕</button></div><div class="f qty"><span>Quantity</span><button data-step="${i},-1" aria-label="Less">−</button><input aria-label="Quantity" type="number" inputmode="decimal" min="0" step="any" data-i="${i}" data-k="q" value="${c.q}"><button data-step="${i},1" aria-label="More">+</button><select aria-label="Unit" data-i="${i}" data-k="u">${opts(c.u)}</select></div><div class="f price"><span>Price ₹</span><input aria-label="Price" type="number" inputmode="decimal" min="0" step="any" data-i="${i}" data-k="p" value="${c.p}" placeholder="Type rate"></div></div>`;
+const step=(n,t,c)=>`<h2 class="step" style="--s:${c}"><em>${n}</em>${t}</h2>`;
+let days=7;
+const age=b=>{const[d,m,y]=b.d.split('/'),n=new Date;return Math.round((new Date(n.getFullYear(),n.getMonth(),n.getDate())-new Date(y,m-1,d))/864e5)};
+const group=(rows,key,val)=>Object.entries(rows.reduce((o,r)=>(o[key(r)]=(o[key(r)]||0)+val(r),o),{})).sort((a,b)=>b[1]-a[1]);
+const bar=(name,note,v,max)=>`<div class="meter"><div class="row"><span></span><span>${esc(name)} <small>${note}</small></span><b>${rs(v)}</b></div><i style="width:${max?v/max*100:0}%"></i></div>`;
+function reports(){const set=bills.filter(b=>age(b)<days),total=set.reduce((t,b)=>t+sum(b.items),0),items=set.flatMap(b=>b.items),sold=group(items,i=>i[0],i=>i[1]*i[2]),who=group(set,b=>b.c,b=>sum(b.items)),week=[6,5,4,3,2,1,0].map(a=>[a,bills.filter(b=>age(b)==a).reduce((t,b)=>t+sum(b.items),0)]),top=Math.max(1,...week.map(w=>w[1]));
+const qty=n=>group(items.filter(i=>i[0]==n),i=>i[3],i=>i[1]).map(([u,q])=>q+' '+u).join(', ');
+return `<h1>Reports</h1><div class="seg">${[[1,'Today'],[7,'7 days'],[30,'30 days'],[1e9,'All']].map(([v,l])=>`<button data-days="${v}" class="${days==v?'on':''}">${l}</button>`).join('')}</div><div class="grid two">${[['Total sales',rs(total)],['Bills',set.length],['Average bill',rs(set.length?total/set.length:0)],['Customers',who.length]].map(([l,v])=>`<div class="card"><small>${l}</small><h1>${v}</h1></div>`).join('')}</div><h2>Last 7 days</h2><div class="card chart">${week.map(([a,v])=>`<div><small>${v?Math.round(v):''}</small><i style="height:${v/top*90}px"></i><small>${a?new Date(Date.now()-a*864e5).toLocaleDateString('en-GB',{weekday:'short'}):'Today'}</small></div>`).join('')}</div><h2>Fruit sold</h2><div class="card">${sold.map(([n,v])=>bar(n,qty(n),v,sold[0][1])).join('')||'No sales in this period.'}</div><h2>Top customers</h2><div class="card">${who.slice(0,5).map(([n,v])=>bar(n,'',v,who[0][1])).join('')||'No customers in this period.'}</div>`}
+let addr='',phone='';
+function words(v){const a='Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen'.split(' '),t='  Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety'.split(' ');
+const w=n=>n<20?a[n]:n<100?t[n/10|0]+(n%10?' '+a[n%10]:''):[[1e7,'Crore'],[1e5,'Lakh'],[1e3,'Thousand'],[100,'Hundred']].filter(([d])=>n>=d).slice(0,1).map(([d,l])=>w(n/d|0)+' '+l+(n%d?' '+w(n%d):''))[0];
+const p=Math.round(v*100);return 'Rupees '+w(p/100|0)+(p%100?' and '+w(p%100)+' Paise':'')+' only'}
+const screens={reports,
+home:()=>`<div class="hero">Total billed<h1>${rs(bills.reduce((t,b)=>t+sum(b.items),0))}</h1>${bills.length} saved bills, ${fruits.length} fruits</div><div class="quick"><button data-go="bill">${ic('M12 5v14M5 12h14')}New bill</button><button data-go="fruits">${ic('M4 12h16M12 4v16M6 6l12 12M18 6L6 18')}Add fruit</button><button data-go="history">${ic('M11 4a7 7 0 100 14 7 7 0 000-14zm5 12l5 5')}Find bill</button></div><h2>My fruits</h2><div class="strip">${fruits.map(f=>`<div style="--t:${tint(fruits.indexOf(f))}"><span class="${f[1].startsWith('data:')?'pic':''}">${f[1].startsWith('data:')?pic(f):f[1]}</span>${esc(f[0])}<br><small>per ${f[2]}</small></div>`).join('')}</div><h2>Recent bills</h2>${list()}`,
+fruits:()=>`<h1>My fruits</h1>${search('Search fruit')}<div class="grid" id="list">${list()}</div><div class="card"><b>Add a new fruit</b><input id="fn" placeholder="Fruit name"><select id="fu">${opts('kg')}</select> Photo (optional)<input id="fi" type="file" accept="image/*"><button class="big" data-do="fruit">Add fruit</button></div>`,
+bill:()=>`<h1>New bill</h1>${step(1,'Who is buying?','')}<input id="cust" placeholder="👤 Customer name" value="${esc(cust)}"><div class="chips">${[...new Set(bills.map(b=>b.c))].slice(0,4).map(n=>`<button data-cust="${esc(n)}">${esc(n)}</button>`).join('')}</div>${step(2,'Tap the fruits','')}${search('Search fruit')}<div class="grid pick" id="list">${list()}</div>${sel.size?`<button class="big add" data-do="addsel">Add ${sel.size} to bill</button>`:''}${step(3,'Quantity and price','')}${Object.entries(cart).map(row).join('')||'<p class="card">Pick fruits above, then tap Add.</p>'}<div class="pay"><span><small>Total</small><b id="tot">${rs(sum(lines()))}</b></span><button data-do="save">Save bill ✓</button><p id="msg" role="alert"></p></div>`,
+history:()=>`<h1>Saved bills</h1>${search('Name or bill number')}<div id="list">${list()}</div>`,
+view:()=>`<div class="inv pop"><header><h3>${esc(shop)}</h3><p>${esc(owner)} · Fresh local and imported fruits</p><p>${esc(addr||'Shop address (add in Shop details)')}<br>Phone: ${esc(phone||'add in Shop details')}</p></header><div class="meta"><span>Billed to<b>${esc(open.c)}</b></span><span>Bill no. <b>${open.id}</b>Date: ${open.d}</span></div><table><tr><th>#</th><th>Fruit</th><th>Qty</th><th>Rate</th><th>Amount</th></tr>${open.items.map((i,n)=>`<tr><td>${n+1}</td><td>${esc(i[0])}</td><td>${i[1]} ${i[3]}</td><td>${rs(i[2])}</td><td>${rs(i[1]*i[2])}</td></tr>`).join('')}</table><div class="grand"><span>Grand total</span><b>${rs(sum(open.items))}</b></div><p class="words">${words(sum(open.items))}</p><div class="sign"><small>Items: ${open.items.length}</small><div>${sign?`<img src="${sign}" alt="Signature">`:'<br><br>'}<span>For ${esc(shop)}<br>Authorised signature</span></div></div><footer><b>Thank you, visit again!</b><br>Please check your fruits at the time of purchase.</footer></div><button class="big" data-do="pdf">Save as PDF</button><button class="big" data-go="bill">Make another bill</button><p id="msg"></p>`,
+shop:()=>`<h1>My shop</h1>Shop name<input id="sn" value="${esc(shop)}">Vendor name<input id="on" value="${esc(owner)}">Address<input id="ad" value="${esc(addr)}">Phone number<input id="ph" type="tel" value="${esc(phone)}">Sign with your finger<canvas width="360" height="100"></canvas><button data-do="clear">Clear signature</button><button class="big" data-do="shop">Save details</button><p id="msg"></p>`};
+const ic=d=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+function draw(){$('#hs').textContent=shop;$('#ho').textContent=owner;$('#app').innerHTML=screens[view]();
+$('#nav').innerHTML=[['home',ic('M4 11l8-7 8 7v9H4z'),'Home'],['fruits',ic('M12 8c-9-4-9 12-2 12l2-1 2 1c7 0 7-16-2-12zm0 0c0-3 1-4 3-5'),'Fruits'],['bill',ic('M12 5v14M5 12h14'),'New bill'],['history',ic('M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6'),'Bills'],['reports',ic('M4 20V10M10 20V4M16 20v-7M22 20H2'),'Reports']].map(n=>`<button data-go="${n[0]}" class="${view==n[0]?'on':''}">${n[1]}<br>${n[2]}</button>`).join('');
+const c=$('canvas');if(c){const x=c.getContext('2d');x.lineWidth=2.5;x.strokeStyle='#123';if(sign){const m=new Image;m.onload=()=>x.drawImage(m,0,0);m.src=sign}
+const at=e=>{const r=c.getBoundingClientRect();return[(e.clientX-r.left)*360/r.width,(e.clientY-r.top)*100/r.height]};
+c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);x.beginPath();x.moveTo(...at(e))};
+c.onpointermove=e=>{if(e.buttons){x.lineTo(...at(e));x.stroke()}};c.onpointerup=()=>sign=c.toDataURL()}}
+document.addEventListener('input',e=>{const t=e.target,i=t.dataset.i;if(i!=null){const c=cart[i];c[t.dataset.k]=t.value;$('#r'+i).classList.toggle('done',ready(c));$('#a'+i).textContent=rs(c.q*c.p);$('#tot').textContent=rs(sum(lines()))}if(t.id=='cust')cust=t.value;if(t.id=='q'){q=t.value;$('#list').innerHTML=list()}});
+document.addEventListener('click',e=>{const t=e.target.closest('[data-go],[data-pick],[data-rm],[data-days],[data-step],[data-cust],[data-do],[data-open]');if(!t)return;const d=t.dataset;
+if(d.go){view=d.go;q='';scrollTo(0,0)}
+if(d.pick){const i=+d.pick;sel.has(i)?sel.delete(i):sel.add(i)}
+if(d.do=='addsel'){sel.forEach(i=>cart[i]||={q:'',p:'',u:fruits[i][2]});sel.clear();q=''}
+if(d.rm)delete cart[d.rm];
+if(d.cust)cust=d.cust;
+if(d.step){const[i,n]=d.step.split(',');cart[i].q=Math.max(0,+cart[i].q+ +n)||''}
+if(d.days)days=+d.days;
+if(d.open){open=bills.find(b=>b.id==d.open);view='view';scrollTo(0,0)}
+if(d.do=='save'){if(!cust.trim()||!lines().length||lines().some(l=>!(l[1]>0&&l[2]>0))){$('#msg').textContent='Enter the customer’s name, then a quantity and price for every fruit.';return}
+open={id:'GFC-0'+no++,c:cust,d:new Date().toLocaleDateString('en-GB'),items:lines()};bills.unshift(open);cart={};cust='';view='view';scrollTo(0,0)}
+if(d.do=='pdf'){$('#msg').textContent='This is a preview. The real app will save the PDF to your phone.';return}
+if(d.do=='clear')sign='';
+if(d.do=='shop'){shop=$('#sn').value;owner=$('#on').value;addr=$('#ad').value;phone=$('#ph').value;draw();$('#msg').textContent='Details saved';return}
+if(d.do=='fruit'){const n=$('#fn').value.trim(),u=$('#fu').value,f=$('#fi').files[0];if(!n)return;
+const add=img=>{fruits.push([n,img,u]);draw()};if(f){const r=new FileReader;r.onload=()=>add(r.result);r.readAsDataURL(f)}else add('🍑');return}
+draw()});
+$('#mode').onclick=e=>{const r=document.documentElement,dk=r.dataset.theme!='dark';r.dataset.theme=dk?'dark':'light'};
+const root=document.documentElement,sw=$('#sw');
+function paint(c){root.dataset.c=c;sw.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.c==c));try{localStorage.setItem('colour',c)}catch{}}
+$('#pal').onclick=()=>sw.hidden=!sw.hidden;
+sw.onclick=e=>{const b=e.target.closest('button');if(b){paint(b.dataset.c);sw.hidden=true}};
+let saved='navy';try{saved=localStorage.getItem('colour')||saved}catch{}
+paint(saved);
+draw();
+</script></body></html>

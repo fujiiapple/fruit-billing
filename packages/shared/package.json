@@ -1,0 +1,7 @@
+{
+  "name": "@fruit/billing",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": { "types": "./index.d.mts", "default": "./index.mjs" } }
+}

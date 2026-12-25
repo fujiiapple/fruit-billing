@@ -1,0 +1,22 @@
+{
+  "name": "@fruit/web",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fruit/billing": "1.0.0",
+    "next": "16.2.2",
+    "react": "19.2.4",
+    "react-dom": "19.2.4"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "22.5.5",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "gupta-fruit-billing",
+  "private": true,
+  "version": "1.0.0",
+  "workspaces": [
+    "apps/web",
+    "apps/api",
+    "packages/shared"
+  ],
+  "engines": {
+    "node": ">=22.18.0",
+    "bun": ">=1.4.2"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "bun run --cwd apps/web build",
+    "start": "node scripts/start.mjs",
+    "db:migrate": "bun run --cwd apps/api migrate",
+    "test": "bun test packages/shared/test/*.test.mjs apps/api/test/*.test.mjs",
+    "typecheck": "bun run --cwd apps/web typecheck && bun run --cwd apps/api typecheck",
+    "art:build": "node scripts/build-fruit-art.mjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.3.15"
+  },
+  "packageManager": "bun@1.4.2"
+}
