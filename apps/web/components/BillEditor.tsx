@@ -204,7 +204,9 @@ export default function BillEditor({ fruits, onSaved }: {
           const next=lines[i+1]?'qty-'+lines[i+1].key:'done';
           return <div className={'bill-line-wrap'+(entering===l.key?' is-entering':'')} key={l.key}>
             <div className="bill-line-clip"><div className="card stack" id={'bill-line-'+l.key}>
-            <div className="between"><b>{group?.name || 'Fruit'}</b><button type="button" className="icon-button" aria-label={'Remove '+group?.name}
+            <div className="between"><div className="bill-line-title">
+              <span className="bill-line-number"><span className="sr-only">Item </span>#{i+1}</span><b>{group?.name || 'Fruit'}</b>
+            </div><button type="button" className="icon-button" aria-label={'Remove item '+(i+1)}
               onClick={()=>{change();setLines(old=>old.filter(x=>x.key!==l.key));}}><Icon name="close" size={18}/></button></div>
             {group && <BillCategorySelect group={group} value={l.fruitId} id={'category-'+l.key} nextId={'qty-'+l.key}
               used={new Set(lines.filter(x=>x.key!==l.key && x.groupId===l.groupId).map(x=>x.fruitId))}

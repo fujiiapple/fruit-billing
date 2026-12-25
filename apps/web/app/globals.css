@@ -320,6 +320,12 @@ html:has(dialog[open]) { overflow:hidden; }
 .bill-price-row { display:grid; grid-template-columns:minmax(49px,.9fr) minmax(0,4.8fr); align-items:center; gap:6px; }
 .bill-price-row input { text-align:center; }
 .bill-line-wrap { display:grid; grid-template-rows:1fr; }
+.bill-line-title { display:flex; align-items:center; gap:8px; min-width:0; }
+.bill-line-title b { font-size:20px; font-weight:800; line-height:1.25; letter-spacing:-.025em; }
+.bill-line-number {
+  display:inline-grid; place-items:center; flex:none; min-width:34px; height:28px; padding:0 6px;
+  border-radius:9px; background:var(--soft); color:var(--primary); font-size:13px; font-weight:750;
+}
 .bill-line-clip { min-height:0; }
 .bill-line-wrap.is-entering .bill-line-clip { overflow:hidden; }
 .bill-line-wrap.is-entering {
