@@ -1,0 +1,7 @@
+{
+  "navy": { "background": "#23345c", "darkBackground": "#14213d", "fruit": "#f39b48", "darkFruit": "#ffad66", "text": "#23345c", "darkText": "#b8cafa" },
+  "orange": { "background": "#a74408", "darkBackground": "#67300f", "fruit": "#ffbd68", "darkFruit": "#ffc480", "text": "#a74408", "darkText": "#ffad78" },
+  "plum": { "background": "#64347a", "darkBackground": "#40214f", "fruit": "#d59be9", "darkFruit": "#e4b6f5", "text": "#64347a", "darkText": "#dfb6f5" },
+  "berry": { "background": "#a3254f", "darkBackground": "#651b36", "fruit": "#fa91ae", "darkFruit": "#ffadc7", "text": "#a3254f", "darkText": "#f5a3bf" },
+  "ocean": { "background": "#165888", "darkBackground": "#123858", "fruit": "#70d6e4", "darkFruit": "#91e5ed", "text": "#165888", "darkText": "#9ecff6" }
+}

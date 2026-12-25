@@ -21,11 +21,11 @@ The Elysia API runs on Bun at port 4000 by default. Next.js runs on Node.js and 
 - Tap **Next** to choose each fruit’s category and enter quantity and rate. Manage special categories in **Fruits → Edit fruit → Categories**. The bill dropdown only selects existing categories. Use **Another category** to bill a second variety of the same fruit. Use **Add more** or **Back to fruits** to return to the catalog.
 - Press Enter to move from customer to fruit search, from quantity to rate, and from rate to the next item or save. The **Next item** button also works on phone keyboards without an Enter key.
 - An unfinished bill is kept in the current browser tab so refreshing the page can resume it.
-- Save the bill to open its invoice. Rows are numbered, and the bottom left shows the total number of line items. Download the PDF or print it. Regular uses the generic fruit name; a special category uses its own name.
+- Save the bill to open its invoice. The invoice shows the date and time in IST, including seconds. Download, share the PDF on supported mobile browsers, or print it. PDF filenames include the customer name and bill ID. Rows are numbered, and the bottom left shows the total number of line items. Regular uses the generic fruit name; a special category uses its own name.
 - Use **Bills** to search by customer or RS number. **Reports** supports preset and custom date ranges.
 - Open the shop icon to edit the shop details and draw a signature. Existing invoices retain their original shop and fruit details.
 
-Bill numbers use a PostgreSQL sequence, such as `RS-000001`. Numbers are unique and may have gaps after cancelled transactions or repeated submissions. Amounts use paise with half-up rounding per line. Business dates use Asia/Kolkata.
+New bill numbers use a yearly counter, such as `RS27000001` and `RS27000002` in 2027. The counter resets each January in Asia/Kolkata. Older `RS-000001` bills keep their original numbers. Amounts use paise with half-up rounding per line.
 
 ## Tests
 

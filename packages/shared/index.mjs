@@ -1,5 +1,42 @@
 export const UNITS = ['kg', 'dozen', 'piece', 'box'];
 
+export function isBillId(value) {
+  return typeof value === 'string' && /^(?:RS\d{8}|RS-\d{6,})$/.test(value);
+}
+
+export function formatBillDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date=new Date(value+'T00:00:00Z');
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0,10)!==value) return value;
+  return new Intl.DateTimeFormat('en-US',{
+    timeZone:'UTC',month:'long',day:'numeric',year:'numeric'
+  }).format(date);
+}
+
+export function formatBillTime(value) {
+  const date=value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-GB',{
+    timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
+  }).format(date);
+}
+
+export function formatBillTimestamp(value) {
+  const date=value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  const day=new Intl.DateTimeFormat('en-US',{
+    timeZone:'Asia/Kolkata',month:'long',day:'numeric',year:'numeric'
+  }).format(date);
+  return day+', '+formatBillTime(date)+' IST';
+}
+
+export function invoicePdfFilename(customer, id) {
+  const cleaned=String(customer ?? '').normalize('NFC').trim()
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g,'_').replace(/\s+/gu,'_').replace(/^[_ .]+|[_ .]+$/g,'');
+  const name=Array.from(cleaned).slice(0,100).join('') || 'Customer';
+  return name+'_'+id+'.pdf';
+}
+
 function scaled(value, places, max, label) {
   const raw = String(value ?? '').trim();
   const s = raw.startsWith('.') ? '0' + raw : raw;

@@ -1,15 +1,19 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { amountInWords, businessDate, formatMoney } from '@fruit/billing';
-import { api, write, Bill, BillPage, BillSummary, Fruit, Sales, Shop, displayDate, offsetDate } from './types';
+import { amountInWords, formatBillTime, formatBillTimestamp, formatMoney, isBillId } from '@fruit/billing';
+import { api, write, Bill, BillPage, BillSummary, Fruit, Sales, Shop, displayDate } from './types';
 import Icon from './Icon';
 import BillEditor from './BillEditor';
 import FruitForm from './FruitForm';
 import Signature from './Signature';
 import FruitBrowser from './FruitBrowser';
 import Modal from './Modal';
+import DownloadInvoice from './DownloadInvoice';
+import PwaRegistration from './PwaRegistration';
+import BrandThemeAssets from './BrandThemeAssets';
+import { brandAsset, brandColor, brandColors, type BrandColor } from '../lib/brand-theme';
 import type { FruitGroup } from './fruitCatalog';
 
 function useResource<T>(path: string | null) {
@@ -22,7 +26,8 @@ function useResource<T>(path: string | null) {
       .catch(err=>{if(active)setState({path,data:null,error:err.message});});
     return ()=>{active=false;};
   },[path,version]);
-  return { data:state.path===path?state.data:null, error:state.path===path?state.error:'', reload:()=>setVersion(v=>v+1) };
+  const reload=useCallback(()=>setVersion(v=>v+1),[]);
+  return { data:state.path===path?state.data:null, error:state.path===path?state.error:'', reload };
 }
 function Status({ error, retry }: { error:string; retry:()=>void }) {
   return error?<div className="card stack"><p role="alert" className="error">{error}</p><button className="secondary" onClick={retry}>Try again</button></div>
@@ -31,15 +36,13 @@ function Status({ error, retry }: { error:string; retry:()=>void }) {
 function BillList({ bills }: { bills:BillSummary[] }) {
   return <div className="stack">{bills.length?bills.map(b=><Link className="card bill-link" href={'/bills/'+b.id} key={b.id}>
     <span className="avatar">{b.customer[0]?.toUpperCase() || 'B'}</span>
-    <span className="grow"><b>{b.customer}</b><small>{b.id} · {displayDate(b.date)}</small></span>
+    <span className="grow"><b>{b.customer}</b><small>{b.id} · {displayDate(b.date)} · {formatBillTime(b.createdAt)} IST</small></span>
     <b>{formatMoney(b.total)}</b>
   </Link>):<p className="card muted">No bills found.</p>}</div>;
 }
 function Home() {
-  const [today,setToday]=useState('');
-  useEffect(()=>setToday(businessDate()),[]);
-  const bills=useResource<BillPage>('/bills?limit=5');
-  const sales=useResource<Sales>(today?'/reports/sales?from=1900-01-01&to='+today:null);
+  const bills=useResource<BillPage>('/bills?status=active&limit=5');
+  const sales=useResource<Sales>('/reports/sales?period=all');
   return <div className="stack">
     {sales.data?<div className="hero"><small>Total billed</small><h1>{formatMoney(sales.data.total)}</h1><span>{sales.data.bills} saved bills</span></div>
       :<Status error={sales.error} retry={sales.reload}/>}
@@ -66,23 +69,27 @@ function Fruits({ fruits, refresh }: { fruits:Fruit[]; refresh:()=>void }) {
     </Modal>}
   </div>;
 }
-function History() {
+function History({ archived=false }: { archived?:boolean }) {
   const [query,setQuery]=useState('');
   const [q,setQ]=useState('');
   const [from,setFrom]=useState('');
   const [to,setTo]=useState('');
   const [offset,setOffset]=useState(0);
   useEffect(()=>{const t=setTimeout(()=>{setQ(query);setOffset(0);},250);return ()=>clearTimeout(t);},[query]);
-  const params=new URLSearchParams({q,limit:'20',offset:String(offset)});
+  const params=new URLSearchParams({q,status:archived?'archived':'active',limit:'20',offset:String(offset)});
   if(from)params.set('from',from);if(to)params.set('to',to);
   const bills=useResource<BillPage>('/bills?'+params.toString());
-  return <div className="stack"><h1>Saved bills</h1>
+  return <div className="stack"><h1>{archived?'Archived bills':'My bills'}</h1>
+    <div className="segments bill-segments">
+      <Link href="/bills" className={!archived?'selected':''} aria-current={!archived?'page':undefined}>My bills</Link>
+      <Link href="/bills/archived" className={archived?'selected':''} aria-current={archived?'page':undefined}>Archived</Link>
+    </div>
     <input placeholder="Customer or RS bill number" aria-label="Search bills" value={query} onChange={e=>setQuery(e.target.value)}/>
     <div className="field-grid">
       <label>From<input type="date" value={from} onChange={e=>{setFrom(e.target.value);setOffset(0);}}/></label>
       <label>To<input type="date" value={to} onChange={e=>{setTo(e.target.value);setOffset(0);}}/></label>
     </div>
-    {bills.data?<><BillList bills={bills.data.items}/><div className="between">
+    {bills.data?<>{bills.data.items.length?<BillList bills={bills.data.items}/>:<p className="card muted">{archived?'No archived bills found.':'No active bills found.'}</p>}<div className="between">
       <button className="secondary" disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-20))}>Previous</button>
       <small>{bills.data.total} bills</small>
       <button className="secondary" disabled={offset+20>=bills.data.total} onClick={()=>setOffset(offset+20)}>Next</button>
@@ -90,11 +97,23 @@ function History() {
   </div>;
 }
 function Invoice({ id }: { id:string }) {
+  const router=useRouter();
   const bill=useResource<Bill>('/bills/'+encodeURIComponent(id));
+  const [confirm,setConfirm]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
   const b=bill.data;
   if(!b)return <Status error={bill.error} retry={bill.reload}/>;
+  async function changeArchive() {
+    if (!b || busy) return;
+    setBusy(true);setError('');
+    try {
+      await write('/bills/'+encodeURIComponent(b.id)+'/archive','PATCH',{archived:!b.archivedAt});
+      router.push('/bills');
+    } catch(e) { setError((e as Error).message);setBusy(false); }
+  }
   return <div className="stack">
-    <div className="between no-print"><h1>Invoice</h1><span className="badge">Saved</span></div>
+    <div className="between no-print"><h1>Invoice</h1><span className="badge">{b.archivedAt?'Archived':'Saved'}</span></div>
     <article className="invoice">
       <header className="invoice-header">
         <div><h2>{b.shop.name}</h2><p>{b.shop.vendor}</p>{b.shop.address && <p>{b.shop.address}</p>}
@@ -102,7 +121,7 @@ function Invoice({ id }: { id:string }) {
         <img className="invoice-fruit-art" src="/invoice-fruits.svg" width={200} height={90} alt="" aria-hidden="true"/>
       </header>
       <div className="invoice-meta"><div><small>Billed to</small><b>{b.customer}</b></div>
-        <div><small>{displayDate(b.date)}</small><b>{b.id}</b></div></div>
+        <div><small>Bill created</small><small>{formatBillTimestamp(b.createdAt)}</small><b>{b.id}</b></div></div>
       <table><thead><tr><th>#</th><th>Fruit</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead>
         <tbody>{b.items.map((i,n)=><tr key={n}><td>{n+1}</td><td>{i.name}</td><td>{i.quantity} {i.unit}</td>
           <td>{formatMoney(i.rate)}</td><td>{formatMoney(i.amount)}</td></tr>)}</tbody></table>
@@ -116,34 +135,52 @@ function Invoice({ id }: { id:string }) {
       <footer>Thank you, visit again!</footer>
     </article>
     <div className="stack no-print">
-      <a className="primary link-button" href={'/api/bills/'+b.id+'/pdf'}><Icon name="down" size={18}/>Download PDF</a>
+      <DownloadInvoice key={b.id} id={b.id} customer={b.customer}/>
       <button className="secondary" onClick={()=>window.print()}>Print invoice</button>
+      <button className="secondary" onClick={()=>{setError('');setConfirm(true);}}>{b.archivedAt?'Restore bill':'Archive bill'}</button>
     </div>
+    {confirm && <Modal title={b.archivedAt?'Restore bill?':'Archive bill?'} canClose={!busy} onClose={()=>setConfirm(false)}>
+      <p>{b.archivedAt?'This bill will return to My bills.':'This bill will move to Archived bills. It will remain in sales reports.'}</p>
+      {error && <p className="error" role="alert">{error}</p>}
+      <button className="primary" disabled={busy} onClick={changeArchive}>{busy?'Saving…':b.archivedAt?'Restore':'Archive'}</button>
+      <button className="secondary" disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button>
+    </Modal>}
   </div>;
 }
 function Reports() {
-  const [today,setToday]=useState('');
-  const [range,setRange]=useState(7);
+  const [range,setRange]=useState<'today'|'7days'|'30days'|'all'|'dates'>('today');
   const [customFrom,setCustomFrom]=useState('');
   const [customTo,setCustomTo]=useState('');
-  useEffect(()=>setToday(businessDate()),[]);
-  const from=range===0?customFrom:today?range===99999?'1900-01-01':offsetDate(today,1-range):'';
-  const to=range===0?customTo:today;
-  const sales=useResource<Sales>(from && to && from<=to?'/reports/sales?from='+from+'&to='+to:null);
+  const validDates=Boolean(customFrom && customTo && customFrom<=customTo);
+  const path=range==='dates'?(validDates?'/reports/sales?from='+customFrom+'&to='+customTo:null)
+    :'/reports/sales?period='+range;
+  const sales=useResource<Sales>(path);
+  useEffect(()=>{
+    function refresh() { if (document.visibilityState==='visible') sales.reload(); }
+    const timer=window.setInterval(refresh,60000);
+    document.addEventListener('visibilitychange',refresh);
+    window.addEventListener('focus',refresh);
+    return ()=>{
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange',refresh);
+      window.removeEventListener('focus',refresh);
+    };
+  },[sales.reload]);
   const d=sales.data;
   const max=Math.max(1,...(d?.daily || []).map(x=>Number(x.total)));
   return <div className="stack"><h1>Sales reports</h1>
-    <div className="segments">{[[1,'Today'],[7,'7 days'],[30,'30 days'],[99999,'All'],[0,'Dates']].map(([n,label])=>
-      <button key={n} className={range===n?'selected':''} onClick={()=>setRange(Number(n))}>{label}</button>)}</div>
-    {range===0 && <div className="field-grid">
+    <div className="segments">{([['today','Today'],['7days','7 days'],['30days','30 days'],['all','All'],['dates','Dates']] as const).map(([n,label])=>
+      <button key={n} aria-pressed={range===n} className={range===n?'selected':''} onClick={()=>setRange(n)}>{label}</button>)}</div>
+    {range==='dates' && <div className="field-grid">
       <label>From<input type="date" value={customFrom} onChange={e=>setCustomFrom(e.target.value)}/></label>
       <label>To<input type="date" value={customTo} onChange={e=>setCustomTo(e.target.value)}/></label></div>}
-    {range===0 && (!from || !to || from>to)?<p className="card muted">Choose a valid date range.</p>
-      :d?<><div className="hero"><small>Sales in period</small><h1>{formatMoney(d.total)}</h1><span>{d.bills} bills · {d.customers} customers</span></div>
+    {range==='dates' && !validDates?<p className="card muted">Choose a valid date range.</p>
+      :d?<><div className="hero"><small>{range==='today'?'Today’s sales':'Sales in period'}</small><h1>{formatMoney(d.total)}</h1><span>{d.bills} bills · {d.customers} customers</span></div>
+        <small>{range==='all'?'All time':range==='today'?displayDate(d.from):d.from===d.to?displayDate(d.from):displayDate(d.from)+' – '+displayDate(d.to)} · Includes archived bills</small>
         <div className="field-grid"><div className="card"><small>Average bill</small><h2>{formatMoney(d.bills?Number(d.total)/d.bills:0)}</h2></div>
           <div className="card"><small>Bills</small><h2>{d.bills}</h2></div></div>
         <h2>Daily sales</h2><div className="card stack">{d.daily.length?d.daily.map(x=><div className="stack tight" key={x.date}>
-          <div className="between"><small>{displayDate(x.date)}</small><b>{formatMoney(x.total)}</b></div>
+          <div className="between"><small>{displayDate(x.date)} · {x.bills} {x.bills===1?'bill':'bills'}</small><b>{formatMoney(x.total)}</b></div>
           <div className="track"><i style={{width:Math.max(1,Number(x.total)/max*100)+'%'}}/></div></div>):<small>No sales in this period.</small>}</div>
         <h2>Fruit sold</h2><div className="card stack">{d.fruits.length?d.fruits.map(x=><div className="between" key={x.name+x.unit+(x.categoryName || '')}>
           <span><b>{x.name}</b><small>{x.categoryName && !x.name.toLowerCase().includes(x.categoryName.toLowerCase()) ? x.categoryName+' · ':''}{x.quantity} {x.unit}</small></span><b>{formatMoney(x.total)}</b></div>):<small>No fruit sales.</small>}</div>
@@ -191,16 +228,22 @@ function ShopForm({ initial, onSaved, onBusyChange }: { initial:Shop; onSaved:()
     <button className="primary" disabled={busy}>{busy?'Saving…':'Save details'}</button>
   </form>;
 }
-const nav=[['/','home','Home'],['/fruits','fruit','Fruits'],['/bills/new','plus','New bill'],['/bills','bills','Bills'],['/reports','chart','Reports']];
+const nav=[['/','home','Home'],['/fruits','fruit','Fruits'],['/bills/new','plus','New bill'],['/bills','bills','My bills'],['/reports','chart','Reports']];
 export default function BillingApp({ path }: { path:string }) {
   const router=useRouter();
   const fruits=useResource<Fruit[]>('/fruits');
   const shop=useResource<Shop>('/shop');
   const [dark,setDark]=useState(false);
-  const [color,setColor]=useState('navy');
+  const [color,setColor]=useState<BrandColor>('navy');
   useEffect(()=>{
     setDark(localStorage.getItem('fruit-theme')==='dark');
-    setColor(localStorage.getItem('fruit-color') || 'navy');
+    setColor(brandColor(localStorage.getItem('fruit-color')));
+    function syncTheme(event:StorageEvent) {
+      if(event.key==='fruit-theme' || event.key===null) setDark(localStorage.getItem('fruit-theme')==='dark');
+      if(event.key==='fruit-color' || event.key===null) setColor(brandColor(localStorage.getItem('fruit-color')));
+    }
+    window.addEventListener('storage',syncTheme);
+    return ()=>window.removeEventListener('storage',syncTheme);
   },[]);
   useEffect(()=>{document.documentElement.dataset.theme=dark?'dark':'light';document.documentElement.dataset.color=color;},[dark,color]);
   let screen;
@@ -208,23 +251,26 @@ export default function BillingApp({ path }: { path:string }) {
   else if(path==='/fruits') screen=fruits.data?<Fruits fruits={fruits.data} refresh={fruits.reload}/>:<Status error={fruits.error} retry={fruits.reload}/>;
   else if(path==='/bills/new') screen=fruits.data?<BillEditor fruits={fruits.data} onSaved={b=>router.push('/bills/'+b.id)}/>:<Status error={fruits.error} retry={fruits.reload}/>;
   else if(path==='/bills') screen=<History/>;
-  else if(/^\/bills\/RS-\d{6,}$/.test(path)) screen=<Invoice id={path.split('/')[2]}/>;
+  else if(path==='/bills/archived') screen=<History archived/>;
+  else if(path.startsWith('/bills/') && isBillId(path.slice('/bills/'.length))) screen=<Invoice id={path.slice('/bills/'.length)}/>;
   else if(path==='/reports') screen=<Reports/>;
   else if(path==='/settings') screen=<div className="stack"><ShopSettings onSaved={shop.reload}/>
     <div className="card stack"><h2>Colour theme</h2><div className="segments">
-      {['navy','orange','plum','berry','ocean'].map(c=><button key={c} className={color===c?'selected':''} onClick={()=>{setColor(c);localStorage.setItem('fruit-color',c);}}>{c}</button>)}
+      {brandColors.map(c=><button key={c} className={color===c?'selected':''} onClick={()=>{setColor(c);localStorage.setItem('fruit-color',c);}}>{c}</button>)}
     </div></div></div>;
   else screen=<div className="card"><h1>Page not found</h1><Link href="/">Go home</Link></div>;
   return <div className="shell">
+    <PwaRegistration/>
+    <BrandThemeAssets color={color} dark={dark}/>
     <header className="top no-print">
-      <Link href="/" className="logo" aria-label="Home"><Icon name="fruit" size={25}/></Link>
+      <Link href="/" className="logo" aria-label="Home"><img src={brandAsset(color,dark,'mark.svg')} width="44" height="44" alt=""/></Link>
       <div className="brand grow"><b>{shop.data?.name || 'Gupta Fruit Center'}</b><small>{shop.data?.vendor || 'RS Fruits'}</small></div>
       <Link href="/settings" className="icon-button" aria-label="Shop settings"><Icon name="shop"/></Link>
       <button className="icon-button" aria-label="Switch light or dark mode" onClick={()=>{setDark(!dark);localStorage.setItem('fruit-theme',!dark?'dark':'light');}}><Icon name={dark?'sun':'moon'}/></button>
     </header>
     <main key={path}>{screen}</main>
     <nav className="bottom-nav no-print" aria-label="Main navigation">{nav.map(([href,icon,label])=>
-      <Link key={href} href={href} className={(path===href || href==='/bills' && path.startsWith('/bills/RS-'))?'active':''}>
+      <Link key={href} href={href} className={(path===href || href==='/bills' && (path==='/bills/archived' || path.startsWith('/bills/') && isBillId(path.slice('/bills/'.length))))?'active':''}>
         <span className={icon==='plus'?'nav-plus':''}><Icon name={icon}/></span>{label}</Link>)}</nav>
   </div>;
 }

@@ -1,7 +1,9 @@
 import { Elysia } from 'elysia';
+import { isBillId, invoicePdfFilename } from '@fruit/billing';
 import type { BillingRepository } from './repository.ts';
-import { HttpError, bad, fruitInput, fruitGroupInput, fruitEditorInput, shopInput, billInput, uuid, dateRange } from './validation.ts';
+import { HttpError, bad, fruitInput, fruitGroupInput, fruitEditorInput, shopInput, billInput, uuid, dateRange, archiveInput } from './validation.ts';
 import { invoicePdf } from './pdf.ts';
+import { reportPeriodRange } from './report-period.ts';
 
 export function createApp(repo:BillingRepository) {
   return new Elysia()
@@ -25,26 +27,42 @@ export function createApp(repo:BillingRepository) {
     .get('/api/shop',()=>repo.getShop())
     .patch('/api/shop',({body})=>repo.updateShop(shopInput(body)))
     .get('/api/bills',({query})=>{
-      const {q='',from,to,limit='30',offset='0'}=query;
+      const {q='',from,to,status='all',limit='30',offset='0'}=query;
       if (typeof q!=='string' || q.length>150) bad('Search is too long.');
       if ((from!==undefined && typeof from!=='string') || (to!==undefined && typeof to!=='string')) bad('Invalid date range.');
       dateRange(from,to);
+      if (status!=='all' && status!=='active' && status!=='archived') bad('Invalid bill status.');
       if (!/^\d+$/.test(String(limit)) || !/^\d+$/.test(String(offset)) || +limit<1 || +limit>100 || +offset>1000000) bad('Invalid pagination.');
-      return repo.listBills({q:q.trim(),from,to,limit:+limit,offset:+offset});
+      return repo.listBills({q:q.trim(),from,to,status,limit:+limit,offset:+offset});
     })
     .post('/api/bills',async ({body,set})=>{const result=await repo.createBill(billInput(body)); set.status=201; return result;})
-    .get('/api/bills/:id/pdf',async ({params})=>{
-      if (!/^RS-\d{6,}$/.test(params.id)) throw new HttpError(404,'Bill not found.');
-      const bill=await repo.getBill(params.id), pdf=await invoicePdf(bill);
-      return new Response(new Uint8Array(pdf),{headers:{'content-type':'application/pdf',
-        'content-disposition':'attachment; filename="'+bill.id+'.pdf"'}});
+    .get('/api/bills/:id/pdf',async ({params,query})=>{
+      if (!isBillId(params.id)) throw new HttpError(404,'Bill not found.');
+      const {action}=query;
+      if (action!==undefined && action!=='download' && action!=='share') bad('Invalid PDF action.');
+      const bill=await repo.getBill(params.id);
+      const pdf=await invoicePdf(bill,action?{kind:action,at:repo.now()}:undefined);
+      const filename=invoicePdfFilename(bill.customer,bill.id);
+      const encoded=encodeURIComponent(filename).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+      const fallback=filename.replace(/[^\x20-\x7e]/g,'_');
+      return new Response(new Uint8Array(pdf),{headers:{'content-type':'application/pdf','cache-control':'private, no-store',
+        'content-disposition':'attachment; filename="'+fallback+'"; filename*=UTF-8\'\''+encoded}});
     })
     .get('/api/bills/:id',({params})=>{
-      if (!/^RS-\d{6,}$/.test(params.id)) throw new HttpError(404,'Bill not found.');
+      if (!isBillId(params.id)) throw new HttpError(404,'Bill not found.');
       return repo.getBill(params.id);
     })
+    .patch('/api/bills/:id/archive',({params,body})=>{
+      if (!isBillId(params.id)) throw new HttpError(404,'Bill not found.');
+      return repo.setBillArchived(params.id,archiveInput(body));
+    })
     .get('/api/reports/sales',({query})=>{
-      const {from,to}=query;
+      const {from,to,period}=query;
+      if (period!==undefined) {
+        if (from!==undefined || to!==undefined || typeof period!=='string') bad('Choose a period or a date range.');
+        const range=reportPeriodRange(period,repo.now());
+        return repo.sales(range.from,range.to);
+      }
       if (!from || !to) bad('Choose a start and end date.');
       dateRange(from,to); return repo.sales(from,to);
     });

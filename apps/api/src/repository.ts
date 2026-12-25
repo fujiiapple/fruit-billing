@@ -4,7 +4,7 @@ import type { Bill, BillInput, BillQuery, FruitInput, FruitGroupInput, FruitEdit
 type Executor=Pick<PoolClient,'query'>;
 type FruitRow={id:string; name:string; unit:string; photo:string; category_id:string; category_name:string; category_aliases:string[]; category_common:boolean};
 type ShopRow=Shop;
-type SummaryRow={id:string; customer:string; total_paise:string|number; business_date:string; created_at:Date|string};
+type SummaryRow={id:string; customer:string; total_paise:string|number; business_date:string; created_at:Date|string; archived_at:Date|string|null};
 function isConflict(error:unknown):boolean {
   return typeof error==='object' && error!==null && 'code' in error && error.code==='23505';
 }
@@ -15,12 +15,14 @@ const fruit = (r:FruitRow) => ({ id: r.id, name: r.name, unit: r.unit, photo: r.
 const fruitSelect = 'SELECT f.*, c.name AS category_name, c.aliases AS category_aliases, c.is_common AS category_common FROM fruits f JOIN fruit_categories c ON c.id=f.category_id';
 const shop = (r:ShopRow) => ({ name: r.name, vendor: r.vendor, address: r.address, phone: r.phone, signature: r.signature });
 const summary = (r:SummaryRow) => ({ id: r.id, customer: r.customer, total: moneyString(Number(r.total_paise)),
-  date: r.business_date, createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at });
-const billColumns = "id, customer, total_paise, to_char(business_date, 'YYYY-MM-DD') AS business_date, created_at, shop_snapshot";
+  date: r.business_date, createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
+  archivedAt: r.archived_at instanceof Date ? r.archived_at.toISOString() : r.archived_at });
+const billColumns = "id, customer, total_paise, to_char(business_date, 'YYYY-MM-DD') AS business_date, created_at, archived_at, shop_snapshot";
 
 export class BillingRepository {
   pool:Pool;
-  constructor(pool:Pool) { this.pool=pool; }
+  now:()=>Date;
+  constructor(pool:Pool, now:()=>Date=()=>new Date()) { this.pool=pool; this.now=now; }
   async listFruits() {
     const r = await this.pool.query(fruitSelect + ' WHERE f.catalog_visible ORDER BY c.name, f.name, f.id');
     return r.rows.map(fruit);
@@ -182,14 +184,19 @@ export class BillingRepository {
         throw new HttpError(409,'A fruit unit has changed. Refresh the fruit list and try again.');
       }
       const s = await client.query('SELECT * FROM shop WHERE id=1');
-      const seq = await client.query("SELECT nextval('bill_number_seq') AS n");
-      const id = 'RS-' + String(seq.rows[0].n).padStart(6, '0');
+      const issuedAt=this.now(), date=businessDate(issuedAt), year=Number(date.slice(0,4));
+      const counter=await client.query(
+        `INSERT INTO bill_year_counters (year,last_number) VALUES ($1,1)
+         ON CONFLICT (year) DO UPDATE SET last_number=bill_year_counters.last_number+1
+         WHERE bill_year_counters.last_number<999999 RETURNING last_number`,[year]);
+      if (!counter.rowCount) throw new HttpError(409,'The bill number limit for this year has been reached.');
+      const id='RS'+date.slice(2,4)+String(counter.rows[0].last_number).padStart(6,'0');
       const inserted = await client.query(
-        'INSERT INTO bills (id,customer,total_paise,shop_snapshot,business_date,request_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (request_id) DO NOTHING RETURNING id',
-        [id,input.customer,input.totalPaise,JSON.stringify(shop(s.rows[0])),businessDate(),input.requestId]);
+        'INSERT INTO bills (id,customer,total_paise,shop_snapshot,business_date,request_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (request_id) DO NOTHING RETURNING id',
+        [id,input.customer,input.totalPaise,JSON.stringify(shop(s.rows[0])),date,input.requestId,issuedAt.toISOString()]);
       if (!inserted.rowCount) {
         const existing = await client.query('SELECT id FROM bills WHERE request_id=$1', [input.requestId]);
-        await client.query('COMMIT'); inTransaction = false;
+        await client.query('ROLLBACK'); inTransaction = false;
         return await this.existingBill(existing.rows[0].id, input, client);
       }
       for (const [position, i] of input.items.entries()) {
@@ -216,27 +223,42 @@ export class BillingRepository {
       rate: moneyString(Number(i.rate_paise)), amount: moneyString(Number(i.amount_paise))
     })) };
   }
-  async listBills({ q, from, to, limit, offset }:BillQuery) {
-    const where = "($1 = '' OR strpos(lower(id),lower($1)) > 0 OR strpos(lower(customer),lower($1)) > 0) AND ($2::date IS NULL OR business_date >= $2::date) AND ($3::date IS NULL OR business_date <= $3::date)";
-    const args = [q,from || null,to || null];
+  async setBillArchived(id:string, archived:boolean):Promise<Bill> {
+    const result=await this.pool.query(
+      'UPDATE bills SET archived_at=CASE WHEN $2::boolean THEN COALESCE(archived_at,$3::timestamptz) ELSE NULL END WHERE id=$1 RETURNING id',
+      [id,archived,this.now().toISOString()]);
+    if (!result.rowCount) throw new HttpError(404,'Bill not found.');
+    return this.getBill(id);
+  }
+  async listBills({ q, from, to, status='all', limit, offset }:BillQuery) {
+    const where = "($1 = '' OR strpos(lower(id),lower($1)) > 0 OR strpos(lower(customer),lower($1)) > 0) AND ($2::date IS NULL OR business_date >= $2::date) AND ($3::date IS NULL OR business_date <= $3::date) AND ($4::text='all' OR ($4='active' AND archived_at IS NULL) OR ($4='archived' AND archived_at IS NOT NULL))";
+    const args = [q,from || null,to || null,status];
     const [rows, count] = await Promise.all([
-      this.pool.query('SELECT ' + billColumns + ' FROM bills WHERE ' + where + ' ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5', [...args,limit,offset]),
+      this.pool.query('SELECT ' + billColumns + ' FROM bills WHERE ' + where + ' ORDER BY created_at DESC, id DESC LIMIT $5 OFFSET $6', [...args,limit,offset]),
       this.pool.query('SELECT count(*) AS n FROM bills WHERE ' + where, args)
     ]);
     return { items: rows.rows.map(summary), total: Number(count.rows[0].n) };
   }
   async sales(from:string, to:string) {
     const args = [from,to];
-    const [totals,daily,fruitRows,customers] = await Promise.all([
-      this.pool.query('SELECT count(*) AS bills, COALESCE(sum(total_paise),0) AS total, count(DISTINCT customer) AS customers FROM bills WHERE business_date BETWEEN $1::date AND $2::date', args),
-      this.pool.query("SELECT to_char(business_date,'YYYY-MM-DD') AS date, sum(total_paise) AS total FROM bills WHERE business_date BETWEEN $1::date AND $2::date GROUP BY business_date ORDER BY business_date", args),
-      this.pool.query('SELECT fruit_name AS name, category_name, unit, sum(quantity) AS quantity, sum(amount_paise) AS total FROM bill_items i JOIN bills b ON b.id=i.bill_id WHERE b.business_date BETWEEN $1::date AND $2::date GROUP BY fruit_name,category_name,unit ORDER BY sum(amount_paise) DESC', args),
-      this.pool.query('SELECT customer AS name, sum(total_paise) AS total FROM bills WHERE business_date BETWEEN $1::date AND $2::date GROUP BY customer ORDER BY sum(total_paise) DESC LIMIT 10', args)
-    ]);
-    const t = totals.rows[0];
-    return { from,to, total: moneyString(Number(t.total)), bills: Number(t.bills), customers: Number(t.customers),
-      daily: daily.rows.map(r => ({ date:r.date,total:moneyString(Number(r.total)) })),
-      fruits: fruitRows.rows.map(r => ({ name:r.name,categoryName:r.category_name || '',unit:r.unit,quantity:String(Number(r.quantity)),total:moneyString(Number(r.total)) })),
-      customersList: customers.rows.map(r => ({ name:r.name,total:moneyString(Number(r.total)) })) };
+    const client=await this.pool.connect();
+    let transaction=false;
+    try {
+      // Keep every part of the report on the same snapshot as new bills arrive.
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY'); transaction=true;
+      const totals=await client.query('SELECT count(*) AS bills, COALESCE(sum(total_paise),0) AS total, count(DISTINCT lower(btrim(customer))) AS customers FROM bills WHERE business_date BETWEEN $1::date AND $2::date', args);
+      const daily=await client.query("SELECT to_char(business_date,'YYYY-MM-DD') AS date, count(*) AS bills, sum(total_paise) AS total FROM bills WHERE business_date BETWEEN $1::date AND $2::date GROUP BY business_date ORDER BY business_date", args);
+      const fruitRows=await client.query('SELECT fruit_name AS name, category_name, unit, sum(quantity) AS quantity, sum(amount_paise) AS total FROM bill_items i JOIN bills b ON b.id=i.bill_id WHERE b.business_date BETWEEN $1::date AND $2::date GROUP BY fruit_name,category_name,unit ORDER BY sum(amount_paise) DESC', args);
+      const customers=await client.query('SELECT min(btrim(customer)) AS name, sum(total_paise) AS total FROM bills WHERE business_date BETWEEN $1::date AND $2::date GROUP BY lower(btrim(customer)) ORDER BY sum(total_paise) DESC, min(btrim(customer)) LIMIT 10', args);
+      await client.query('COMMIT'); transaction=false;
+      const t=totals.rows[0];
+      return { from,to, total: moneyString(Number(t.total)), bills: Number(t.bills), customers: Number(t.customers),
+        daily: daily.rows.map(r => ({ date:r.date,bills:Number(r.bills),total:moneyString(Number(r.total)) })),
+        fruits: fruitRows.rows.map(r => ({ name:r.name,categoryName:r.category_name || '',unit:r.unit,quantity:String(Number(r.quantity)),total:moneyString(Number(r.total)) })),
+        customersList: customers.rows.map(r => ({ name:r.name,total:moneyString(Number(r.total)) })) };
+    } catch(e) {
+      if (transaction) await client.query('ROLLBACK');
+      throw e;
+    } finally { client.release(); }
   }
 }

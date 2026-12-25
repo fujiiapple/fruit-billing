@@ -10,6 +10,7 @@ const paths: Record<string,string> = {
   sun:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2',
   back:'M15 5l-7 7 7 7', check:'M4 12l5 5L20 6',
   down:'M12 3v12 M7 10l5 5 5-5 M4 18v3h16v-3',
+  share:'M18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M6 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M18 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M9 11l6-4 M9 13l6 4',
   edit:'M4 20l4-1L20 7l-3-3L5 16z M14 7l3 3',
   close:'M6 6l12 12 M18 6L6 18'
 };

@@ -43,7 +43,8 @@ svg { flex:none; vertical-align:middle; }
   display:grid; place-items:center; width:44px; height:44px; flex:none;
   border:1px solid var(--line); border-radius:14px; background:var(--card); color:var(--primary); padding:0;
 }
-.logo { background:var(--primary); color:var(--on); border:0; }
+.logo { background:transparent; border:0; overflow:hidden; }
+.logo img { display:block; width:100%; height:100%; }
 .brand { min-width:0; line-height:1.25; }
 .brand b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:16px; }
 .grow { flex:1; min-width:0; }
@@ -155,6 +156,11 @@ input[type="date"] { padding:9px 5px; }
   font-size:12px; font-weight:700; padding:5px; text-transform:capitalize;
 }
 .segments .selected { background:var(--primary); color:var(--on); border-color:var(--primary); }
+.bill-segments a {
+  flex:1; min-height:42px; border:1px solid var(--line); border-radius:10px; background:var(--card);
+  display:grid; place-items:center; font-size:13px; font-weight:700; padding:5px;
+}
+.bill-segments .selected { background:var(--primary); color:var(--on); border-color:var(--primary); }
 .track { height:7px; background:var(--soft); border-radius:8px; overflow:hidden; }
 .track i { display:block; height:100%; background:var(--primary); border-radius:8px; }
 .signature { width:100%; height:auto; aspect-ratio:3/1; background:#fff; border:1px solid var(--line); border-radius:12px; touch-action:none; }

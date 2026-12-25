@@ -93,3 +93,8 @@ export function dateRange(from?:string,to?:string):void {
   if (to) dateField(to,'To');
   if (from && to && from>to) bad('From must be before or equal to To.');
 }
+export function archiveInput(value:unknown):boolean {
+  const body=objectField(value);
+  if (typeof body.archived!=='boolean') bad('Archived must be a boolean.');
+  return body.archived;
+}

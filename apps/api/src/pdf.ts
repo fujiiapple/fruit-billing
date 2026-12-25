@@ -1,29 +1,20 @@
 import { PDFDocument, rgb, type PDFPage, type PDFFont } from 'pdf-lib';
 import 'regenerator-runtime/runtime.js';
 import fontkit from '@pdf-lib/fontkit';
-import { createRequire } from 'node:module';
-import { readFile } from 'node:fs/promises';
-import { amountInWords, invoiceFruitArt } from '@fruit/billing';
+import { amountInWords, formatBillDate, formatBillTimestamp, invoiceFruitArt } from '@fruit/billing';
 import { HttpError } from './validation.ts';
 import type { Bill } from './domain.ts';
+import { pdfFonts } from './pdf-fonts.ts';
 
-const require = createRequire(import.meta.url);
-const fontFiles = {
-  regular:'@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff',
-  bold:'@fontsource/noto-sans/files/noto-sans-latin-700-normal.woff',
-  extended:'@fontsource/noto-sans/files/noto-sans-latin-ext-400-normal.woff',
-  devanagari:'@fontsource/noto-sans-devanagari/files/noto-sans-devanagari-devanagari-400-normal.woff',
-  devanagariBold:'@fontsource/noto-sans-devanagari/files/noto-sans-devanagari-devanagari-700-normal.woff'
-};
-const fontData = Promise.all(Object.entries(fontFiles).map(async ([key,path]) =>
-  [key, await readFile(require.resolve(path))] as const)).then(entries=>Object.fromEntries(entries));
-
-export async function invoicePdf(bill:Bill) {
+export type PdfAction = 'download'|'share';
+export async function invoicePdf(bill:Bill, action?:{kind:PdfAction; at:Date}) {
   const doc = await PDFDocument.create();
+  doc.setCreationDate(new Date(bill.createdAt));
+  doc.setModificationDate(action?.at || new Date(bill.createdAt));
   doc.registerFontkit(fontkit);
   const fonts:Record<string,{source:ReturnType<typeof fontkit.create>; embedded:PDFFont}> = {};
-  for (const [key,bytes] of Object.entries(await fontData)) {
-    const data=Uint8Array.from(bytes as ArrayLike<number>);
+  for (const [key,encoded] of Object.entries(pdfFonts)) {
+    const data=Uint8Array.from(Buffer.from(encoded,'base64') as ArrayLike<number>);
     fonts[key] = { source:fontkit.create(data), embedded:await doc.embedFont(data,{subset:true}) };
   }
   const ink = rgb(0.12,0.17,0.29);
@@ -98,7 +89,13 @@ export async function invoicePdf(bill:Bill) {
   if (bill.shop.phone) paragraph('Phone: '+bill.shop.phone,10,false,350);
   y=Math.min(y,artTop-invoiceFruitArt.height*artScale-10);
   y-=5; rule();
-  paragraph('Bill '+bill.id+'   |   '+bill.date,12,true);
+  paragraph('Bill '+bill.id+'   |   '+formatBillDate(bill.date),12,true);
+  const created=formatBillTimestamp(bill.createdAt);
+  if (created) paragraph('Bill created: '+created,11);
+  if (action) {
+    const timestamp=formatBillTimestamp(action.at);
+    if (timestamp) paragraph((action.kind==='download'?'Downloaded at: ':'Shared at: ')+timestamp,11);
+  }
   paragraph('Billed to: '+bill.customer,12);
   y-=8; if (y<100) addPage(); headings();
   for (const [position,item] of bill.items.entries()) {

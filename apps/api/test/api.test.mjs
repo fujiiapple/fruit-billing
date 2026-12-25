@@ -6,6 +6,9 @@ import { createApp } from '../src/app.ts';
 import { BillingRepository } from '../src/repository.ts';
 import { inject } from './inject.mjs';
 import { invoicePdf } from '../src/pdf.ts';
+import { billInput } from '../src/validation.ts';
+import { randomUUID } from 'node:crypto';
+import { PDFDocument } from 'pdf-lib';
 
 test('billing API with PostgreSQL-compatible SQL', async t => {
   const db = new PGlite();
@@ -18,6 +21,8 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
   await db.exec(await readFile(new URL('../migrations/006_generic_fruit_items.sql',import.meta.url),'utf8'));
   await db.exec("UPDATE fruits SET unit='box' WHERE name='Fuji Apple'");
   await db.exec(await readFile(new URL('../migrations/007_inherit_fruit_units.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/008_yearly_bill_numbers.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/009_archive_bills.sql',import.meta.url),'utf8'));
   const query = async (sql,params=[]) => {
     const result = await db.query(sql,params);
     return { ...result, rowCount:result.rows.length };
@@ -46,7 +51,7 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
   let bill;
   await t.test('create, calculate and retrieve an RS bill', async()=>{
     const r=await call('/bills','POST',payload); assert.equal(r.status,201);
-    bill=r.data; assert.match(bill.id,/^RS-\d{6,}$/); assert.equal(bill.total,'225.63');
+    bill=r.data; assert.equal(bill.id,'RS'+bill.date.slice(2,4)+'000001'); assert.equal(bill.total,'225.63');
     assert.equal(bill.items[0].amount,'225.63'); assert.equal(bill.items[0].categoryName,'Apple'); assert.equal(bill.shop.name,'Gupta Fruit Center');
     assert.deepEqual((await call('/bills/'+bill.id)).data,bill);
   });
@@ -93,9 +98,24 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     assert.equal(r.data.fruits[0].name,'Apple');
     const pdf=await inject(app,'/api/bills/'+bill.id+'/pdf');
     assert.equal(pdf.status,200); assert.match(pdf.headers['content-type'],/application\/pdf/);
+    assert.ok(pdf.headers['content-disposition'].includes('filename="Priya_Sharma_'+bill.id+'.pdf"'));
+    assert.ok(pdf.headers['content-disposition'].includes("filename*=UTF-8''"));
     assert.equal(pdf.body.subarray(0,4).toString(),'%PDF');
     const hindi=await invoicePdf({...bill,customer:'प्रिया शर्मा',shop:{...bill.shop,name:'गुप्ता फ्रूट सेंटर'}});
     assert.equal(Buffer.from(hindi).subarray(0,4).toString(),'%PDF');
+  });
+  await t.test('PDF action versions retain the original bill creation timestamp', async()=>{
+    const at='2029-01-01T18:30:05.000Z';
+    const clockApp=createApp(new BillingRepository(pool,()=>new Date(at)));
+    for (const action of ['download','share']) {
+      const response=await inject(clockApp,'/api/bills/'+bill.id+'/pdf?action='+action);
+      assert.equal(response.status,200);
+      const pdf=await PDFDocument.load(response.body,{updateMetadata:false});
+      assert.equal(Math.floor(pdf.getCreationDate().getTime()/1000),Math.floor(new Date(bill.createdAt).getTime()/1000));
+      assert.equal(pdf.getModificationDate().toISOString(),at);
+    }
+    assert.equal((await inject(clockApp,'/api/bills/'+bill.id+'/pdf?action=invalid')).status,400);
+    assert.equal((await call('/bills/'+bill.id)).data.createdAt,bill.createdAt);
   });
   await t.test('a bill records the selected variety and its fruit', async()=>{
     const list=(await call('/fruits')).data;
@@ -143,5 +163,73 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     assert.equal((await call('/fruit-categories/'+created.data.categoryId,'PATCH',{name:'Test Melon Fruit',unit:'box'})).status,200);
     assert.ok((await call('/fruits')).data.filter(f=>f.categoryId===created.data.categoryId).every(f=>f.unit==='box'));
     assert.equal((await call('/bills/'+billed.data.id)).data.items[0].unit,'dozen');
+  });
+  await t.test('bill numbers reset each year and existing IDs remain readable', async()=>{
+    const fruit=(await call('/fruits')).data.find(f=>f.name==='Banana Fruit');
+    const input=()=>billInput({customer:'Year test',requestId:randomUUID(),
+      items:[{fruitId:fruit.id,quantity:'1',rate:'10',unit:fruit.unit}]});
+    const current=await db.query('SELECT year,last_number FROM bill_year_counters WHERE year IN (2027,2028)');
+    const counters=new Map(current.rows.map(r=>[r.year,r.last_number]));
+    let date='2027-12-31T18:29:59Z';
+    const repo=new BillingRepository(pool,()=>new Date(date));
+    const firstInput=input(), first=await repo.createBill(firstInput), second=await repo.createBill(input());
+    const format=(yy,n)=>'RS'+yy+String(n).padStart(6,'0');
+    const start27=counters.get(2027)||0, start28=counters.get(2028)||0;
+    assert.equal(first.id,format('27',start27+1)); assert.equal(second.id,format('27',start27+2));
+    assert.equal((await repo.createBill(firstInput)).id,first.id);
+    assert.equal(first.date,'2027-12-31'); assert.equal(first.createdAt,'2027-12-31T18:29:59.000Z');
+    date='2027-12-31T18:30:00Z';
+    const next=await repo.createBill(input()); assert.equal(next.id,format('28',start28+1));
+    assert.equal((await call('/bills/'+next.id)).data.id,next.id);
+    assert.equal((await inject(app,'/api/bills/'+next.id+'/pdf')).status,200);
+    await db.query('INSERT INTO bills (id,customer,total_paise,shop_snapshot,business_date) VALUES ($1,$2,0,$3,$4)',
+      ['RS-000123','Legacy',JSON.stringify(bill.shop),'2026-01-01']);
+    assert.equal((await call('/bills/RS-000123')).data.id,'RS-000123');
+  });
+  await t.test('IST report periods and reversible archives preserve sales counts', async()=>{
+    let now='2029-01-01T18:29:59Z';
+    const repo=new BillingRepository(pool,()=>new Date(now));
+    const clockApp=createApp(repo);
+    async function request(path,method='GET',body) {
+      const r=await inject(clockApp,'/api'+path,method,body);
+      return {status:r.status,data:JSON.parse(r.body.toString())};
+    }
+    const fruit=(await repo.listFruits()).find(f=>f.name==='Orange');
+    const create=customer=>repo.createBill(billInput({customer,requestId:randomUUID(),
+      items:[{fruitId:fruit.id,quantity:'1',rate:'10',unit:fruit.unit}]}));
+    const first=await create('Asha'), second=await create('asha');
+    let today=await request('/reports/sales?period=today');
+    assert.equal(today.data.from,'2029-01-01'); assert.equal(today.data.bills,2);
+    assert.equal(today.data.customers,1); assert.equal(today.data.total,'20.00');
+    now='2029-01-01T18:30:00Z';
+    const third=await create('Neha');
+    today=await request('/reports/sales?period=today');
+    assert.equal(today.data.from,'2029-01-02'); assert.equal(today.data.bills,1);
+    assert.equal(today.data.total,'10.00'); assert.equal(today.data.daily[0].bills,1);
+    const archived=await request('/bills/'+first.id+'/archive','PATCH',{archived:true});
+    assert.equal(archived.status,200); assert.ok(archived.data.archivedAt);
+    assert.equal((await request('/bills/'+first.id+'/archive','PATCH',{archived:true})).data.archivedAt,archived.data.archivedAt);
+    const active=await request('/bills?status=active&q=asha');
+    const folder=await request('/bills?status=archived&q=asha');
+    assert.equal(active.data.total,1); assert.equal(active.data.items[0].id,second.id);
+    assert.equal(folder.data.total,1); assert.equal(folder.data.items[0].id,first.id);
+    assert.equal((await request('/bills?status=all&q=asha')).data.total,2);
+    const week=await request('/reports/sales?period=7days');
+    assert.equal(week.data.from,'2028-12-27'); assert.equal(week.data.to,'2029-01-02');
+    assert.equal(week.data.bills,3); assert.equal(week.data.total,'30.00');
+    assert.deepEqual(week.data.daily.map(d=>d.bills),[2,1]);
+    assert.equal((await request('/bills/'+third.id+'/archive','PATCH',{archived:true})).status,200);
+    assert.equal((await request('/reports/sales?period=today')).data.bills,1);
+    assert.equal((await request('/bills?status=active&q=Neha')).data.total,0);
+    assert.equal((await request('/bills/'+third.id+'/archive','PATCH',{archived:false})).status,200);
+    assert.equal((await request('/reports/sales?period=30days')).data.from,'2028-12-04');
+    assert.equal((await request('/bills/'+first.id)).data.id,first.id);
+    assert.equal((await request('/bills/'+first.id+'/archive','PATCH',{archived:false})).data.archivedAt,null);
+    assert.equal((await request('/bills?status=archived&q=asha')).data.total,0);
+    assert.equal((await request('/bills?status=active&q=asha')).data.total,2);
+    assert.equal((await request('/bills/'+third.id+'/archive','PATCH',{archived:'yes'})).status,400);
+    assert.equal((await request('/bills?status=invalid')).status,400);
+    assert.equal((await request('/reports/sales?period=invalid')).status,400);
+    assert.equal((await request('/reports/sales?period=today&from=2029-01-01')).status,400);
   });
 });

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Gupta Fruit Center mark</title>
+  <rect width="128" height="128" rx="29" fill="#40214f"/>
+  <path d="M30 26a5 5 0 0 1 5-5h43a5 5 0 0 1 5 5v68l-8-4-8 4-8-4-8 4-8-4-8 4-5-3z" fill="#f9f6ed"/>
+  <path d="M40 36h32M40 46h26M40 56h18" fill="none" stroke="#8393b4" stroke-width="4" stroke-linecap="round"/>
+  <path d="M88 75c-6-7-15-8-23-2-10 7-12 19-7 30 5 11 11 17 18 17 6 0 10-4 15-4s10 4 15 4c8 0 15-9 19-20 5-12 2-23-7-30-8-6-20-5-30 5z" transform="translate(5 8) scale(.86)" fill="#e4b6f5" stroke="#40214f" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M82 75c0-10 4-17 12-23" fill="none" stroke="#8bcc91" stroke-width="4" stroke-linecap="round"/>
+  <path d="M87 65c2-12 13-19 27-17-4 12-13 18-27 17z" fill="#8bcc91"/>
+  <path d="M61 87c1-4 4-8 8-10" fill="none" stroke="#ffe0b2" stroke-width="3.5" stroke-linecap="round"/>
+</svg>
