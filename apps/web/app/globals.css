@@ -59,9 +59,16 @@ main { padding:18px 14px calc(100px + env(safe-area-inset-bottom,0px)); }
   flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; align-items:center;
   justify-content:center; min-height:47px; color:var(--muted); font-size:11px; font-weight:650;
 }
-.bottom-nav a.active { color:var(--primary); }
-.nav-plus { background:var(--primary); color:var(--on); border:3px solid var(--card);
-  width:47px; height:47px; display:grid; place-items:center; border-radius:16px; margin-top:-20px; }
+.nav-icon {
+  display:grid; place-items:center; width:42px; height:28px; border-radius:16px;
+}
+.bottom-nav a.active { color:var(--primary); font-weight:750; }
+.bottom-nav a.active .nav-icon { background:var(--primary); color:var(--on); }
+.nav-icon.nav-plus {
+  background:var(--bg); color:var(--muted); border:3px solid var(--card);
+  box-shadow:0 0 0 1px var(--line); width:47px; height:47px; border-radius:16px; margin-top:-20px;
+}
+.bottom-nav a.active .nav-plus { box-shadow:none; border-color:var(--card); }
 .stack { display:flex; flex-direction:column; gap:12px; }
 .stack.tight { gap:5px; }
 .card,.hero,.invoice {

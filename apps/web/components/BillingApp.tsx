@@ -269,8 +269,10 @@ export default function BillingApp({ path }: { path:string }) {
       <button className="icon-button" aria-label="Switch light or dark mode" onClick={()=>{setDark(!dark);localStorage.setItem('fruit-theme',!dark?'dark':'light');}}><Icon name={dark?'sun':'moon'}/></button>
     </header>
     <main key={path}>{screen}</main>
-    <nav className="bottom-nav no-print" aria-label="Main navigation">{nav.map(([href,icon,label])=>
-      <Link key={href} href={href} className={(path===href || href==='/bills' && (path==='/bills/archived' || path.startsWith('/bills/') && isBillId(path.slice('/bills/'.length))))?'active':''}>
-        <span className={icon==='plus'?'nav-plus':''}><Icon name={icon}/></span>{label}</Link>)}</nav>
+    <nav className="bottom-nav no-print" aria-label="Main navigation">{nav.map(([href,icon,label])=>{
+      const active=path===href || href==='/bills' && (path==='/bills/archived' || path.startsWith('/bills/') && isBillId(path.slice('/bills/'.length)));
+      return <Link key={href} href={href} className={active?'active':''} aria-current={active?'page':undefined}>
+        <span className={'nav-icon'+(icon==='plus'?' nav-plus':'')}><Icon name={icon}/></span>{label}</Link>;
+    })}</nav>
   </div>;
 }
