@@ -5,9 +5,23 @@ import { HttpError, bad, fruitInput, fruitGroupInput, fruitEditorInput, shopInpu
 import { invoicePdf } from './pdf.ts';
 import { reportPeriodRange } from './report-period.ts';
 
+const CORS_HEADERS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
+  'access-control-allow-headers': '*',
+  'access-control-expose-headers': 'Content-Disposition',
+  'access-control-max-age': '86400',
+};
+
 export function createApp(repo:BillingRepository) {
   return new Elysia()
     .onRequest(({request,set})=>{
+      const requestedHeaders=request.headers.get('access-control-request-headers');
+      const corsHeaders=requestedHeaders
+        ? {...CORS_HEADERS,'access-control-allow-headers':requestedHeaders}
+        : CORS_HEADERS;
+      Object.assign(set.headers,corsHeaders);
+      if (request.method==='OPTIONS') return new Response(null,{status:204,headers:corsHeaders});
       const length=Number(request.headers.get('content-length') || 0);
       if (length>2*1024*1024) { set.status=413; return {error:'Request is too large.'}; }
     })

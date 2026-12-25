@@ -320,4 +320,36 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     const newSpecial=(await call('/fruits')).data.find(f=>f.varietyId===groupId && f.name==='Special Test Fruit');
     assert.notEqual(newSpecial.id,special.id);
   });
+  await t.test('CORS allows all origins on preflight, JSON, PDF and error responses', async()=>{
+    const preflight=await app.handle(new Request('http://localhost/api/bills',{
+      method:'OPTIONS',
+      headers:{origin:'https://example.com','access-control-request-method':'POST','access-control-request-headers':'content-type, authorization'}
+    }));
+    assert.equal(preflight.status,204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'),'*');
+    assert.match(preflight.headers.get('access-control-allow-methods')||'',/POST/);
+    assert.match(preflight.headers.get('access-control-allow-methods')||'',/PATCH/);
+    assert.equal(preflight.headers.get('access-control-allow-headers'),'content-type, authorization');
+    assert.equal(preflight.headers.get('access-control-expose-headers'),'Content-Disposition');
+
+    const health=await app.handle(new Request('http://localhost/api/health',{headers:{origin:'https://example.com'}}));
+    assert.equal(health.status,200);
+    assert.equal(health.headers.get('access-control-allow-origin'),'*');
+
+    const pdf=await app.handle(new Request('http://localhost/api/bills/'+bill.id+'/pdf',{headers:{origin:'https://example.com'}}));
+    assert.equal(pdf.status,200);
+    assert.equal(pdf.headers.get('access-control-allow-origin'),'*');
+    assert.equal(pdf.headers.get('access-control-expose-headers'),'Content-Disposition');
+
+    const notFound=await app.handle(new Request('http://localhost/api/does-not-exist',{headers:{origin:'https://example.com'}}));
+    assert.equal(notFound.status,404);
+    assert.equal(notFound.headers.get('access-control-allow-origin'),'*');
+
+    const tooLarge=await app.handle(new Request('http://localhost/api/bills',{
+      method:'POST',
+      headers:{origin:'https://example.com','content-length':String(3*1024*1024)}
+    }));
+    assert.equal(tooLarge.status,413);
+    assert.equal(tooLarge.headers.get('access-control-allow-origin'),'*');
+  });
 });
