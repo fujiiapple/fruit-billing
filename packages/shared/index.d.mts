@@ -1,5 +1,8 @@
 export const UNITS: string[];
+export const PAYMENT_METHODS: string[];
 export function isBillId(value:unknown): value is string;
+export function isUuid(value:unknown): value is string;
+export function billDisplayId(bill: { id: string; baseBillId?: string | null; customerId?: string | null; version?: number }): string;
 export function formatBillDate(value:string):string;
 export function formatBillTime(value:string|Date):string;
 export function formatBillTimestamp(value:string|Date):string;

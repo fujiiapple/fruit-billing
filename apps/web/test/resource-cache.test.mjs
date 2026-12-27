@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ResourceCache } from '../lib/resource-cache.ts';
+import { cacheMutation, resourceCache, ResourceCache } from '../lib/resource-cache.ts';
 
 function deferred() {
   let resolve,reject;
@@ -76,4 +76,33 @@ test('mutations revalidate subscribed stale entries without clearing their data'
   await cache.revalidateStale();
   assert.deepEqual(cache.snapshot(key).data,{value:2});
   unsubscribe();
+});
+
+test('superseded bill versions stay cached indefinitely without re-fetching', async()=>{
+  let now=0;
+  let calls=0;
+  const cache=new ResourceCache(async path=>{
+    calls++;
+    return {id:'RS26000001',isLatest:path.endsWith('-v2')};
+  },()=>now);
+  await cache.ensure('/bills/RS26000001');
+  await cache.ensure('/bills/RS26000001-v2');
+  assert.equal(calls,2);
+  // Advance 2 hours: superseded version stays cached, latest refreshes.
+  now=2*60*60_000;
+  await cache.ensure('/bills/RS26000001');
+  assert.equal(calls,2);
+  await cache.ensure('/bills/RS26000001-v2');
+  assert.equal(calls,3);
+});
+
+test('customer mutations do not evict unrelated cached bill versions', ()=>{
+  resourceCache.set('/bills/RS26000010',{id:'RS26000010',isLatest:false,versions:[{id:'RS26000010'}]});
+  resourceCache.set('/bills/RS26000020',{id:'RS26000020',isLatest:true,versions:[{id:'RS26000020'}]});
+  const unsub1=resourceCache.subscribe('/bills/RS26000010',()=>{});
+  const unsub2=resourceCache.subscribe('/bills/RS26000020',()=>{});
+  cacheMutation('/customers/11111111-1111-4111-8111-111111111111','PATCH',{id:'11111111-1111-4111-8111-111111111111',name:'Renamed'});
+  assert.equal(resourceCache.snapshot('/bills/RS26000010').data.id,'RS26000010');
+  assert.equal(resourceCache.snapshot('/bills/RS26000020').data.id,'RS26000020');
+  unsub1();unsub2();
 });

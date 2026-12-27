@@ -2,8 +2,8 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { amountInWords, businessDate, formatBillTime, formatBillTimestamp, formatMoney, isBillId } from '@fruit/billing';
-import { write, Bill, BillPage, BillSummary, Fruit, Sales, Shop, displayDate } from './types';
+import { amountInWords, billDisplayId, businessDate, formatBillTime, formatBillTimestamp, formatMoney, isBillId, isUuid, PAYMENT_METHODS } from '@fruit/billing';
+import { write, Bill, BillPage, BillSummary, CustomerDetail, Fruit, PaymentMethod, Sales, Shop, displayDate } from './types';
 import Icon from './Icon';
 import BillEditor from './BillEditor';
 import FruitForm from './FruitForm';
@@ -17,6 +17,11 @@ import LoadingSkeleton from './LoadingSkeleton';
 import BottomNavigation from './BottomNavigation';
 import SwipeBillRow from './SwipeBillRow';
 import SelectField from './SelectField';
+import CustomersScreen from './CustomersScreen';
+import CustomerDetailScreen from './CustomerDetailScreen';
+import PaymentsScreen from './PaymentsScreen';
+import LoginScreen, { type AuthUser } from './LoginScreen';
+import { api } from '../lib/api-client';
 import { useResource } from '../lib/use-resource';
 import { attachBillOrigin, hasBillOrigin, rememberBillList, useBillListReturn } from '../lib/bill-list-return';
 import { resourceCache } from '../lib/resource-cache';
@@ -60,7 +65,12 @@ function BillList({ bills, onChanged, onOpen }: { bills:BillSummary[]; onChanged
       onOpen={()=>onOpen?.('/bills/'+b.id)}
       onAction={()=>b.archivedAt?void changeArchive(b):setPendingArchive(b)}>
       <span className="avatar">{b.customer[0]?.toUpperCase() || 'B'}</span>
-      <span className="grow"><b>{b.customer}</b><small>{b.id} · {displayDate(b.date)} · {formatBillTime(b.createdAt)} IST</small></span>
+      <span className="grow"><b>{b.customer}</b><small>{billDisplayId(b)} · {displayDate(b.date)} · {formatBillTime(b.createdAt)} IST</small>
+      <span className="pill-row">
+        <span className={'status-pill status-'+b.paymentStatus}>
+          {b.paymentStatus==='paid'?'Paid':b.paymentStatus==='partial'?'Partial · Due '+formatMoney(b.balance):'Unpaid'}
+        </span>
+      </span></span>
       <b>{formatMoney(b.total)}</b>
     </SwipeBillRow>)}</div>:<p className="card muted">No bills found.</p>}
     {error && <p className="error" role="alert">{error}</p>}
@@ -80,10 +90,11 @@ function Home() {
   return <div className="stack bill-screen-enter">
     {sales.data?<div className="hero"><small>Total billed</small><h1>{formatMoney(sales.data.total)}</h1><span>{sales.data.bills} active bills</span></div>
       :<Status error={sales.error} retry={sales.reload} kind="hero"/>}
-    <div className="quick">
+    <div className="quick quick-4">
       <Link href="/bills/new"><Icon name="plus"/>New bill</Link>
+      <Link href="/customers"><Icon name="users"/>Customers</Link>
+      <Link href="/payments"><Icon name="cash"/>Payments</Link>
       <Link href="/fruits"><Icon name="fruit"/>Fruits</Link>
-      <Link href="/bills"><Icon name="search"/>Find bill</Link>
     </div>
     <h2>Recent bills</h2>
     {bills.data?<BillList bills={bills.data.items} onOpen={href=>rememberBillList('/',href)}
@@ -212,29 +223,223 @@ function History() {
     </Modal>}
   </div>;
 }
+function CustomerNewBill({ customerId, fruits }: { customerId:string; fruits:Fruit[] }) {
+  const router=useRouter();
+  const detail=useResource<CustomerDetail>('/customers/'+encodeURIComponent(customerId));
+  const [params,setParams]=useState<{baseBillId?:string; newChain:boolean}>({newChain:false});
+  useEffect(()=>{
+    const qs=new URLSearchParams(window.location.search);
+    const base=qs.get('baseBillId') || undefined;
+    const isNew=qs.get('newChain')==='1';
+    setParams({baseBillId:base,newChain:isNew});
+  },[]);
+  const c=detail.data;
+  if (!c) return <Status error={detail.error} retry={detail.reload} kind="bill-editor"/>;
+  const targetChain=params.baseBillId
+    ? c.chains.find(ch=>ch.baseBillId===params.baseBillId)
+    : (!params.newChain && c.chains.length===1 ? c.chains[0] : undefined);
+  if (params.baseBillId && !targetChain) {
+    return <div className="stack">
+      <Link href={'/customers/'+c.id} className="text-button invoice-back">← {c.name}</Link>
+      <div className="card stack"><p role="alert" className="error">Bill ID {params.baseBillId} was not found for this customer.</p></div>
+    </div>;
+  }
+  if (targetChain?.latestArchived) {
+    return <div className="stack">
+      <Link href={'/customers/'+c.id} className="text-button invoice-back">← {c.name}</Link>
+      <div className="card stack notice-banner">
+        <p>Latest bill {targetChain.baseBillId} #{targetChain.latestVersion} is archived. Restore it before creating a new version.</p>
+        <Link href={'/bills/'+targetChain.latestBillId} className="secondary link-button">Open archived bill</Link>
+      </div>
+    </div>;
+  }
+  const carryPaise=targetChain?Math.round(Number(targetChain.balanceDue || 0)*100):0;
+  return <div className="stack">
+    <Link href={'/customers/'+c.id} className="text-button invoice-back">← {c.name}</Link>
+    <BillEditor
+      key={(targetChain?.baseBillId || 'new-chain')+'-'+c.id}
+      fruits={fruits}
+      customerContext={{
+        id:c.id,
+        name:c.name,
+        ...(targetChain ? { baseBillId: targetChain.baseBillId } : { startNewChain: true }),
+        latestVersion:targetChain?.latestVersion || 0,
+        carryForward:targetChain?.balanceDue || '0.00',
+        carryForwardPaise:carryPaise,
+      }}
+      onSaved={b=>router.push('/bills/'+b.id)}
+    />
+  </div>;
+}
 function Invoice({ id }: { id:string }) {
   const router=useRouter();
-  const bill=useResource<Bill>('/bills/'+encodeURIComponent(id));
-  useEffect(()=>{attachBillOrigin(id);},[id]);
-  const b=bill.data;
+  const [activeId,setActiveId]=useState(id);
+  const [lastBill,setLastBill]=useState<Bill|null>(null);
+  const bill=useResource<Bill>('/bills/'+encodeURIComponent(activeId));
+  const [paying,setPaying]=useState(false);
+  const [payAmount,setPayAmount]=useState('');
+  const [payMethod,setPayMethod]=useState<PaymentMethod>('cash');
+  const [payNote,setPayNote]=useState('');
+  const [payBusy,setPayBusy]=useState(false);
+  const [payError,setPayError]=useState('');
+  const [deletePayId,setDeletePayId]=useState<string|null>(null);
+
+  useEffect(()=>{ setActiveId(id); },[id]);
+  useEffect(()=>{ attachBillOrigin(activeId); },[activeId]);
+  useEffect(()=>{
+    function onPop() {
+      const m=window.location.pathname.match(/^\/bills\/([^/]+)$/);
+      if (m && isBillId(m[1])) setActiveId(m[1]);
+    }
+    window.addEventListener('popstate',onPop);
+    return ()=>window.removeEventListener('popstate',onPop);
+  },[]);
+  useEffect(()=>{
+    if (bill.data) setLastBill(bill.data);
+  },[bill.data]);
+  // Silently prefetch nearby sibling versions so switching chips is instant with no flicker.
+  useEffect(()=>{
+    const versions=bill.data?.versions;
+    if (!versions || versions.length<=1) return;
+    const idx=versions.findIndex(v=>v.id===activeId);
+    const ordered=idx>=0
+      ? [...versions.slice(Math.max(0,idx-2),idx),...versions.slice(idx+1,idx+4)]
+      : versions.slice(0,5);
+    ordered.forEach(v=>void resourceCache.ensure('/bills/'+encodeURIComponent(v.id)));
+  },[bill.data?.versions,activeId]);
+
+  // Keep showing the previous sibling version while an uncached sibling loads (no skeleton flash).
+  const isSiblingFallback=Boolean(
+    !bill.data && lastBill && lastBill.versions.some(v=>v.id===activeId)
+  );
+  const b=bill.data || (isSiblingFallback ? lastBill : null);
+  const isSwitching=Boolean(isSiblingFallback && bill.refreshing);
+  const latestVersion=b?.versions.find(v=>v.isLatest);
+
+  function switchVersion(event:{preventDefault:()=>void}, versionId:string) {
+    event.preventDefault();
+    if (versionId===activeId) return;
+    setPayError('');
+    setPaying(false);
+    setDeletePayId(null);
+    setActiveId(versionId);
+    const nextUrl='/bills/'+encodeURIComponent(versionId);
+    if (window.location.pathname!==nextUrl) {
+      window.history.replaceState(window.history.state,'',nextUrl);
+    }
+  }
+
+  async function submitPayment(e:React.FormEvent) {
+    e.preventDefault();
+    if (!b || payBusy) return;
+    setPayBusy(true); setPayError('');
+    try {
+      const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():undefined;
+      await write<Bill>('/bills/'+encodeURIComponent(b.id)+'/payments','POST',{
+        amount:payAmount.trim(),method:payMethod,note:payNote.trim(),...(requestId?{requestId}:{})
+      });
+      setPaying(false); setPayAmount(''); setPayNote('');
+    } catch (err) { setPayError((err as Error).message); }
+    finally { setPayBusy(false); }
+  }
+  async function removePayment(paymentId:string) {
+    if (!b || payBusy) return;
+    setPayBusy(true); setPayError('');
+    try {
+      await write<Bill>('/bills/'+encodeURIComponent(b.id)+'/payments/'+encodeURIComponent(paymentId),'DELETE');
+      setDeletePayId(null);
+    } catch (err) { setPayError((err as Error).message); }
+    finally { setPayBusy(false); }
+  }
+
   return <div className="stack bill-screen-enter">
     <button type="button" className="text-button invoice-back no-print" onClick={()=>{
-      if (hasBillOrigin()) router.back(); else router.push('/bills');
+      if (hasBillOrigin()) router.back();
+      else if (b?.customerId) router.push('/customers/'+b.customerId);
+      else router.push('/bills');
     }}>← Back</button>
     {!b?<Status error={bill.error} retry={bill.reload} kind="invoice"/>:<>
-    <div className="between no-print"><h1>Invoice</h1><span className="badge">{b.archivedAt?'Archived':'Saved'}</span></div>
+    <div className="between no-print">
+      <h1>Invoice</h1>
+      <span className="pill-row">
+        {b.customerId && <span className={'status-pill '+(b.isLatest?'status-effective':'status-superseded')}>
+          #{b.version} · {b.isLatest?'Effective':'Superseded'}
+        </span>}
+        <span className="badge">{b.archivedAt?'Archived':'Saved'}</span>
+      </span>
+    </div>
+    {b.versions.length>1 && (
+      <div className="version-chips no-print" aria-label="Bill versions">
+        {b.versions.map(v=><Link
+          key={v.id}
+          href={'/bills/'+v.id}
+          prefetch={false}
+          aria-current={v.id===activeId?'page':undefined}
+          onMouseEnter={()=>void resourceCache.ensure('/bills/'+encodeURIComponent(v.id))}
+          onFocus={()=>void resourceCache.ensure('/bills/'+encodeURIComponent(v.id))}
+          onNavigate={e=>switchVersion(e,v.id)}
+          className={'version-chip'+(v.id===activeId?' is-active':'')}>
+          #{v.version}{v.isLatest?' · Latest':''}
+        </Link>)}
+      </div>
+    )}
+    <div className={'stack version-panel'+(isSwitching?' is-switching':'')} aria-busy={isSwitching || undefined}>
+    {bill.error && isSiblingFallback && (
+      <div className="card stack">
+        <p role="alert" className="error">{bill.error}</p>
+        <button type="button" className="secondary" onClick={bill.reload}>Try again</button>
+      </div>
+    )}
+    {b.customerId && !b.isLatest && latestVersion && (
+      <div className="card stack notice-banner no-print">
+        <p>This bill (version #{b.version}) has been superseded by version #{latestVersion.version}. View the latest bill to record payments or add new items.</p>
+        <Link href={'/bills/'+latestVersion.id} prefetch={false} onNavigate={e=>switchVersion(e,latestVersion.id)} className="secondary link-button">View latest version #{latestVersion.version}</Link>
+      </div>
+    )}
     <article className="invoice">
       <header className="invoice-header">
         <div><h2>{b.shop.name}</h2><p>{b.shop.vendor}</p>{b.shop.address && <p>{b.shop.address}</p>}
           {b.shop.phone && <p>Phone {b.shop.phone}</p>}</div>
         <img className="invoice-fruit-art" src="/invoice-fruits.svg" width={200} height={90} alt="" aria-hidden="true"/>
       </header>
-      <div className="invoice-meta"><div><small>Billed to</small><b>{b.customer}</b></div>
-        <div><small>Bill created</small><small>{formatBillTimestamp(b.createdAt)}</small><b>{b.id}</b></div></div>
+      <div className="invoice-meta">
+        <div>
+          <small>Billed to</small>
+          <b>{b.customer}</b>
+          {b.customerSnapshot?.address && <small>{b.customerSnapshot.address}</small>}
+          {b.customerSnapshot?.phone && <small>Phone {b.customerSnapshot.phone}</small>}
+        </div>
+        <div>
+          <small>Bill created</small>
+          <small>{formatBillTimestamp(b.createdAt)}</small>
+          <b>{billDisplayId(b)}</b>
+          {b.customerId && !b.isLatest && <small>Superseded</small>}
+        </div>
+      </div>
       <table><thead><tr><th>#</th><th>Fruit</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead>
         <tbody>{b.items.map((i,n)=><tr key={n}><td>{n+1}</td><td>{i.name}</td><td>{i.quantity} {i.unit}</td>
           <td>{formatMoney(i.rate)}</td><td>{formatMoney(i.amount)}</td></tr>)}</tbody></table>
+      {b.carriedUnpaid && Number(b.previousBalance)>0 && (
+        <div className="invoice-carry">
+          <div className="between"><small>New items subtotal</small><b>{formatMoney(b.itemsTotal)}</b></div>
+          <div className="between">
+            <small>Previous unpaid ({b.baseBillId || b.carriedUnpaid.fromBillId} #{b.carriedUnpaid.fromVersion} · {displayDate(b.carriedUnpaid.fromDate)})</small>
+            <b>{formatMoney(b.carriedUnpaid.unpaid)}</b>
+          </div>
+          <small>
+            Prior total {formatMoney(b.carriedUnpaid.billTotal)} · Paid {formatMoney(b.carriedUnpaid.paid)}
+            {b.carriedUnpaid.previousCarried ? ' · Earlier carry-forward '+formatMoney(b.carriedUnpaid.previousCarried) : ''}
+          </small>
+          {b.carriedUnpaid.items.length>0 && <small>
+            {b.carriedUnpaid.items.map(i=>i.name+' ('+i.quantity+' '+i.unit+')').join(', ')}
+          </small>}
+        </div>
+      )}
       <div className="grand"><b>Grand total</b><strong>{formatMoney(b.total)}</strong></div>
+      <div className="invoice-balance-box">
+        <span>Paid till date: <b>{formatMoney(b.paid)}</b></span>
+        <span>{b.paymentStatus==='paid'?<b>Fully settled</b>:<>Balance due: <b>{formatMoney(b.balance)}</b></>}</span>
+      </div>
       <p className="words">{amountInWords(b.total)}</p>
       <div className="invoice-bottom">
         <div><small>Total items</small><b>{b.items.length}</b></div>
@@ -243,10 +448,97 @@ function Invoice({ id }: { id:string }) {
       </div>
       <footer>Thank you, visit again!</footer>
     </article>
+
+    <div className="card stack no-print">
+      <div className="between">
+        <h2>Payment history</h2>
+        <span className={'status-pill status-'+b.paymentStatus}>
+          {b.paymentStatus==='paid'?'Fully settled':b.paymentStatus==='partial'?'Partially paid':'Unpaid'}
+        </span>
+      </div>
+      <div className="between">
+        <small>Paid till date: <b>{formatMoney(b.paid)}</b> of {formatMoney(b.total)}</small>
+        <b>Due {formatMoney(b.balance)}</b>
+      </div>
+      {b.isLatest && !b.archivedAt && Number(b.balance)>0 && (
+        <button type="button" className="primary" onClick={()=>{
+          setPayError(''); setPayAmount(b.balance); setPayMethod('cash'); setPayNote(''); setPaying(true);
+        }}><Icon name="cash" size={18}/> Record payment</button>
+      )}
+      {b.payments.length>0 ? (
+        <div>
+          {b.payments.map(p=><div className="payment-row" key={p.id}>
+            <div className="grow">
+              <div>
+                {p.entryNumber && <span className="bill-line-number">#{p.entryNumber}</span>}{' '}
+                <span className="method-badge">{p.method}</span>
+                <b>{formatMoney(p.amount)}</b>
+              </div>
+              <small>
+                {formatBillTimestamp(p.paidAt)}{p.note?' · '+p.note:''}
+                {p.paidTillDate?' · Paid till date '+formatMoney(p.paidTillDate):''}
+                {p.balanceAfter!==undefined?(Number(p.balanceAfter)===0?' · Settled':' · Due '+formatMoney(p.balanceAfter)):''}
+              </small>
+            </div>
+            {b.isLatest && !b.archivedAt && (
+              <button type="button" className="icon-button" aria-label="Delete payment"
+                onClick={()=>{setPayError(''); setDeletePayId(p.id);}}><Icon name="close" size={16}/></button>
+            )}
+          </div>)}
+        </div>
+      ) : <small>No payments recorded on this bill yet.</small>}
+      {payError && !paying && !deletePayId && <p role="alert" className="error">{payError}</p>}
+    </div>
+
     <div className="stack no-print">
+      {b.customerId && b.isLatest && !b.archivedAt && (
+        <Link href={'/customers/'+b.customerId+'/bills/new?baseBillId='+encodeURIComponent(b.baseBillId || b.id)} className="secondary link-button">
+          <Icon name="plus" size={18}/> Create version #{b.version+1} of {b.baseBillId || b.id}
+        </Link>
+      )}
+      {b.customerId && (
+        <Link href={'/customers/'+b.customerId} className="secondary link-button">
+          <Icon name="users" size={18}/> Customer profile
+        </Link>
+      )}
       <DownloadInvoice key={b.id} id={b.id} customer={b.customer}/>
       <button className="secondary" onClick={()=>window.print()}>Print invoice</button>
     </div>
+    </div>
+
+    {paying && (
+      <Modal title="Record payment" onClose={()=>setPaying(false)} canClose={!payBusy}>
+        <form className="stack" onSubmit={e=>void submitPayment(e)}>
+          <div className="between"><small>Remaining balance</small><b>{formatMoney(b.balance)}</b></div>
+          <label>Amount (₹)
+            <input required inputMode="decimal" placeholder="0.00" value={payAmount}
+              onChange={e=>setPayAmount(e.target.value)}/>
+          </label>
+          <button type="button" className="secondary" onClick={()=>setPayAmount(b.balance)}>
+            Fill full balance ({formatMoney(b.balance)})
+          </button>
+          <SelectField label="Payment method" value={payMethod}
+            options={PAYMENT_METHODS.map(m=>({value:m,label:m.toUpperCase()}))}
+            onChange={v=>setPayMethod(v as PaymentMethod)}/>
+          <label>Note (optional)
+            <input maxLength={250} placeholder="e.g. Advance paid" value={payNote}
+              onChange={e=>setPayNote(e.target.value)}/>
+          </label>
+          {payError && <p role="alert" className="error">{payError}</p>}
+          <button className="primary" aria-busy={payBusy} disabled={payBusy}>{payBusy?'Saving…':'Save payment'}</button>
+        </form>
+      </Modal>
+    )}
+    {deletePayId && (
+      <Modal title="Remove payment?" onClose={()=>setDeletePayId(null)} canClose={!payBusy}>
+        <p>Remove this payment record? The remaining balance due will be updated accordingly.</p>
+        {payError && <p role="alert" className="error">{payError}</p>}
+        <button className="primary" aria-busy={payBusy} disabled={payBusy} onClick={()=>void removePayment(deletePayId)}>
+          {payBusy?'Removing…':'Remove payment'}
+        </button>
+        <button className="secondary" disabled={payBusy} onClick={()=>setDeletePayId(null)}>Cancel</button>
+      </Modal>
+    )}
     </>}
   </div>;
 }
@@ -335,12 +627,112 @@ function ShopForm({ initial, onSaved, onBusyChange }: { initial:Shop; onSaved:()
     <button className="primary" aria-busy={busy} disabled={busy}>{busy?'Saving…':'Save details'}</button>
   </form>;
 }
-export default function BillingApp({ path }: { path:string }) {
+function AccountSettings({ user, onSignedOut }: { user:AuthUser; onSignedOut:()=>void }) {
+  const [changing,setChanging]=useState(false);
+  const [currentPassword,setCurrentPassword]=useState('');
+  const [newPassword,setNewPassword]=useState('');
+  const [confirmPassword,setConfirmPassword]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [status,setStatus]=useState('');
+
+  async function submitPassword(e:React.FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    if (newPassword.length<10) { setError('New password must be at least 10 characters.'); return; }
+    if (newPassword!==confirmPassword) { setError('New passwords do not match.'); return; }
+    setBusy(true); setError('');
+    try {
+      await api('/auth/change-password',{method:'POST',body:JSON.stringify({currentPassword,newPassword})});
+      setChanging(false); setCurrentPassword(''); setNewPassword(''); setConfirmPassword('');
+      setStatus('Password updated. Other devices have been signed out.');
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+  async function signOut() {
+    setBusy(true);
+    try { await api('/auth/logout',{method:'POST'}); } catch { /* Clear client state regardless. */ }
+    finally { setBusy(false); onSignedOut(); }
+  }
+  return <div className="card stack">
+    <h2>Account</h2>
+    <div className="stack tight">
+      <b>{user.name || user.email}</b>
+      <small>{user.email}</small>
+    </div>
+    <button type="button" className="secondary" onClick={()=>{setStatus('');setError('');setCurrentPassword('');setNewPassword('');setConfirmPassword('');setChanging(true);}}>
+      <Icon name="lock" size={18}/> Change password
+    </button>
+    <button type="button" className="secondary variety-delete" disabled={busy} onClick={()=>void signOut()}>
+      <Icon name="logout" size={18}/> {busy?'Signing out…':'Sign out'}
+    </button>
+    {status && <p role="status" className="success">{status}</p>}
+    {changing && <Modal title="Change password" onClose={()=>setChanging(false)} canClose={!busy}>
+      <form className="stack" onSubmit={e=>void submitPassword(e)}>
+        <label>Current password
+          <input required type="password" autoComplete="current-password" value={currentPassword}
+            onChange={e=>setCurrentPassword(e.target.value)}/>
+        </label>
+        <label>New password (min 10 characters)
+          <input required type="password" autoComplete="new-password" minLength={10} value={newPassword}
+            onChange={e=>setNewPassword(e.target.value)}/>
+        </label>
+        <label>Confirm new password
+          <input required type="password" autoComplete="new-password" minLength={10} value={confirmPassword}
+            onChange={e=>setConfirmPassword(e.target.value)}/>
+        </label>
+        {error && <p role="alert" className="error">{error}</p>}
+        <button className="primary" aria-busy={busy} disabled={busy}>{busy?'Updating…':'Update password'}</button>
+      </form>
+    </Modal>}
+  </div>;
+}
+function AuthenticatedApp({
+  path, user, dark, setDark, color, setColor, onSignedOut,
+}: {
+  path:string; user:AuthUser; dark:boolean; setDark:(v:boolean)=>void;
+  color:BrandColor; setColor:(v:BrandColor)=>void; onSignedOut:()=>void;
+}) {
   const router=useRouter();
   const fruits=useResource<Fruit[]>('/fruits');
   const shop=useResource<Shop>('/shop');
+  let screen;
+  const customerNewMatch=path.match(/^\/customers\/([^/]+)\/bills\/new$/);
+  const customerDetailMatch=path.match(/^\/customers\/([^/]+)$/);
+  if(path==='/') screen=<Home/>;
+  else if(path==='/customers') screen=<CustomersScreen/>;
+  else if(path==='/payments') screen=<PaymentsScreen/>;
+  else if(customerNewMatch && isUuid(customerNewMatch[1])) screen=fruits.data?<CustomerNewBill customerId={customerNewMatch[1]} fruits={fruits.data}/>:<Status error={fruits.error} retry={fruits.reload} kind="bill-editor"/>;
+  else if(customerDetailMatch && isUuid(customerDetailMatch[1])) screen=<CustomerDetailScreen id={customerDetailMatch[1]}/>;
+  else if(path==='/fruits') screen=fruits.data?<Fruits fruits={fruits.data} refresh={fruits.reload}/>:<Status error={fruits.error} retry={fruits.reload} kind="fruits"/>;
+  else if(path==='/bills/new') screen=fruits.data?<BillEditor fruits={fruits.data} onSaved={b=>router.push('/bills/'+b.id)}/>:<Status error={fruits.error} retry={fruits.reload} kind="bill-editor"/>;
+  else if(path==='/bills' || path==='/bills/archived') screen=<History/>;
+  else if(path.startsWith('/bills/') && isBillId(path.slice('/bills/'.length))) screen=<Invoice id={path.slice('/bills/'.length)}/>;
+  else if(path==='/reports') screen=<Reports/>;
+  else if(path==='/settings') screen=<div className="stack"><ShopSettings onSaved={shop.reload}/>
+    <div className="card stack"><h2>Colour theme</h2><div className="segments">
+      {brandColors.map(c=><button key={c} className={color===c?'selected':''} onClick={()=>{setColor(c);localStorage.setItem('fruit-color',c);}}>{c}</button>)}
+    </div></div>
+    <AccountSettings user={user} onSignedOut={onSignedOut}/>
+  </div>;
+  else screen=<div className="card"><h1>Page not found</h1><Link href="/">Go home</Link></div>;
+  return <div className="shell">
+    <header className="top no-print">
+      <Link href="/" className="logo" aria-label="Home"><img src={brandAsset(color,dark,'mark.svg')} width="44" height="44" alt=""/></Link>
+      <div className="brand grow"><b>{shop.data?.name || 'Gupta Fruit Center'}</b><small>{shop.data?.vendor || 'RS Fruits'}</small></div>
+      <Link href="/customers" className="icon-button" aria-label="Customers"><Icon name="users"/></Link>
+      <Link href="/settings" className="icon-button" aria-label="Shop settings"><Icon name="shop"/></Link>
+      <button className="icon-button" aria-label="Switch light or dark mode" onClick={()=>{setDark(!dark);localStorage.setItem('fruit-theme',!dark?'dark':'light');}}><Icon name={dark?'sun':'moon'}/></button>
+    </header>
+    <main>{screen}</main>
+    <BottomNavigation/>
+  </div>;
+}
+export default function BillingApp({ path }: { path:string }) {
   const [dark,setDark]=useState(false);
   const [color,setColor]=useState<BrandColor>('berry');
+  const [authState,setAuthState]=useState<'checking'|'signed-out'|'signed-in'>('checking');
+  const [user,setUser]=useState<AuthUser|null>(null);
   useEffect(()=>{
     setDark(localStorage.getItem('fruit-theme')==='dark');
     setColor(brandColor(localStorage.getItem('fruit-color')));
@@ -352,28 +744,39 @@ export default function BillingApp({ path }: { path:string }) {
     return ()=>window.removeEventListener('storage',syncTheme);
   },[]);
   useEffect(()=>{document.documentElement.dataset.theme=dark?'dark':'light';document.documentElement.dataset.color=color;},[dark,color]);
-  let screen;
-  if(path==='/') screen=<Home/>;
-  else if(path==='/fruits') screen=fruits.data?<Fruits fruits={fruits.data} refresh={fruits.reload}/>:<Status error={fruits.error} retry={fruits.reload} kind="fruits"/>;
-  else if(path==='/bills/new') screen=fruits.data?<BillEditor fruits={fruits.data} onSaved={b=>router.push('/bills/'+b.id)}/>:<Status error={fruits.error} retry={fruits.reload} kind="bill-editor"/>;
-  else if(path==='/bills' || path==='/bills/archived') screen=<History/>;
-  else if(path.startsWith('/bills/') && isBillId(path.slice('/bills/'.length))) screen=<Invoice id={path.slice('/bills/'.length)}/>;
-  else if(path==='/reports') screen=<Reports/>;
-  else if(path==='/settings') screen=<div className="stack"><ShopSettings onSaved={shop.reload}/>
-    <div className="card stack"><h2>Colour theme</h2><div className="segments">
-      {brandColors.map(c=><button key={c} className={color===c?'selected':''} onClick={()=>{setColor(c);localStorage.setItem('fruit-color',c);}}>{c}</button>)}
-    </div></div></div>;
-  else screen=<div className="card"><h1>Page not found</h1><Link href="/">Go home</Link></div>;
-  return <div className="shell">
+  useEffect(()=>{
+    let cancelled=false;
+    api<{user:AuthUser}>('/auth/me')
+      .then(res=>{ if(!cancelled){ setUser(res.user); setAuthState('signed-in'); } })
+      .catch(()=>{ if(!cancelled){ setUser(null); setAuthState('signed-out'); } });
+    function onExpired() {
+      resourceCache.invalidate(()=>true);
+      setUser(null);
+      setAuthState('signed-out');
+    }
+    window.addEventListener('fruit-auth-expired',onExpired);
+    return ()=>{ cancelled=true; window.removeEventListener('fruit-auth-expired',onExpired); };
+  },[]);
+
+  function handleAuthenticated(nextUser:AuthUser) {
+    resourceCache.invalidate(()=>true);
+    setUser(nextUser);
+    setAuthState('signed-in');
+  }
+  function handleSignedOut() {
+    resourceCache.invalidate(()=>true);
+    setUser(null);
+    setAuthState('signed-out');
+  }
+
+  return <>
     <PwaRegistration/>
     <BrandThemeAssets color={color} dark={dark}/>
-    <header className="top no-print">
-      <Link href="/" className="logo" aria-label="Home"><img src={brandAsset(color,dark,'mark.svg')} width="44" height="44" alt=""/></Link>
-      <div className="brand grow"><b>{shop.data?.name || 'Gupta Fruit Center'}</b><small>{shop.data?.vendor || 'RS Fruits'}</small></div>
-      <Link href="/settings" className="icon-button" aria-label="Shop settings"><Icon name="shop"/></Link>
-      <button className="icon-button" aria-label="Switch light or dark mode" onClick={()=>{setDark(!dark);localStorage.setItem('fruit-theme',!dark?'dark':'light');}}><Icon name={dark?'sun':'moon'}/></button>
-    </header>
-    <main>{screen}</main>
-    <BottomNavigation/>
-  </div>;
+    {authState==='checking'
+      ? <div className="shell"><main><LoadingSkeleton kind="page"/></main></div>
+      : authState==='signed-out' || !user
+        ? <LoginScreen color={color} dark={dark} onAuthenticated={handleAuthenticated}/>
+        : <AuthenticatedApp path={path} user={user} dark={dark} setDark={setDark} color={color} setColor={setColor} onSignedOut={handleSignedOut}/>
+    }
+  </>;
 }

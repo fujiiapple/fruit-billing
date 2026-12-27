@@ -1,7 +1,21 @@
 export const UNITS = ['kg', 'dozen', 'piece', 'box'];
 
 export function isBillId(value) {
-  return typeof value === 'string' && /^(?:RS\d{8}|RS-\d{6,})$/.test(value);
+  return typeof value === 'string' && /^(?:RS\d{8}|RS-\d{6,})(?:-v(?:[2-9]\d*|1\d+))?$/.test(value);
+}
+
+export function isUuid(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+export const PAYMENT_METHODS = ['cash', 'upi', 'card', 'bank', 'other'];
+
+export function billDisplayId(bill) {
+  const base = bill.baseBillId || bill.id;
+  if (bill.customerId || (bill.version && bill.version > 1)) {
+    return base + ' #' + (bill.version || 1);
+  }
+  return bill.id;
 }
 
 export function formatBillDate(value) {

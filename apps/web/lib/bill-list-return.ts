@@ -28,7 +28,9 @@ export function hasBillOrigin() {
 
 export function billOriginPath():string|null {
   const path=typeof window!=='undefined'?window.history.state?.fruitBillOrigin:null;
-  return path==='/' || path==='/bills' || path==='/bills/archived'?path:null;
+  if (path==='/' || path==='/bills' || path==='/bills/archived') return path;
+  if (typeof path==='string' && /^\/customers\/[0-9a-f-]{36}$/i.test(path)) return path;
+  return null;
 }
 
 export function useBillListReturn(path:string, ready:boolean, restoreFilters?:(filters:ListFilters)=>void) {

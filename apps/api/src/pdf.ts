@@ -1,7 +1,7 @@
 import { PDFDocument, rgb, type PDFPage, type PDFFont } from 'pdf-lib';
 import 'regenerator-runtime/runtime.js';
 import fontkit from '@pdf-lib/fontkit';
-import { amountInWords, formatBillDate, formatBillTimestamp, invoiceFruitArt } from '@fruit/billing';
+import { amountInWords, billDisplayId, formatBillDate, formatBillTimestamp, invoiceFruitArt } from '@fruit/billing';
 import { HttpError } from './validation.ts';
 import type { Bill } from './domain.ts';
 import { pdfFonts } from './pdf-fonts.ts';
@@ -89,7 +89,9 @@ export async function invoicePdf(bill:Bill, action?:{kind:PdfAction; at:Date}) {
   if (bill.shop.phone) paragraph('Phone: '+bill.shop.phone,10,false,350);
   y=Math.min(y,artTop-invoiceFruitArt.height*artScale-10);
   y-=5; rule();
-  paragraph('Bill '+bill.id+'   |   '+formatBillDate(bill.date),12,true);
+  const displayId=billDisplayId(bill);
+  const statusTag=bill.customerId && !bill.isLatest ? '  (Superseded)' : '';
+  paragraph('Bill '+displayId+statusTag+'   |   '+formatBillDate(bill.date),12,true);
   const created=formatBillTimestamp(bill.createdAt);
   if (created) paragraph('Bill created: '+created,11);
   if (action) {
@@ -97,6 +99,8 @@ export async function invoicePdf(bill:Bill, action?:{kind:PdfAction; at:Date}) {
     if (timestamp) paragraph((action.kind==='download'?'Downloaded at: ':'Shared at: ')+timestamp,11);
   }
   paragraph('Billed to: '+bill.customer,12);
+  if (bill.customerSnapshot?.address) paragraph(bill.customerSnapshot.address,10);
+  if (bill.customerSnapshot?.phone) paragraph('Phone: '+bill.customerSnapshot.phone,10);
   y-=8; if (y<100) addPage(); headings();
   for (const [position,item] of bill.items.entries()) {
     const cells = [
@@ -108,9 +112,43 @@ export async function invoicePdf(bill:Bill, action?:{kind:PdfAction; at:Date}) {
     cells.forEach((lines,col)=>lines.forEach((line,n)=>text(line,[45,65,245,350,450][col],y-n*15)));
     y-=height;
   }
+  if (bill.carriedUnpaid && Number(bill.previousBalance)>0) {
+    if (y<120) addPage();
+    y-=4;
+    const prev=bill.carriedUnpaid;
+    paragraph('New items subtotal: Rs '+bill.itemsTotal,11,false);
+    paragraph(
+      'Previous unpaid balance ('+(bill.baseBillId || prev.fromBillId)+' #'+prev.fromVersion+', '+formatBillDate(prev.fromDate)+'): Rs '+prev.unpaid,
+      11,true
+    );
+    paragraph(
+      '  Prior total: Rs '+prev.billTotal+'  |  Paid: Rs '+prev.paid+(prev.previousCarried?'  |  Earlier carry-forward: Rs '+prev.previousCarried:''),
+      9,false
+    );
+    if (prev.items.length) {
+      for (const item of prev.items) {
+        paragraph('  - '+item.name+' ('+item.quantity+' '+item.unit+' x '+item.rate+') = Rs '+item.amount,9,false);
+      }
+    }
+  }
   if (y<190) addPage();
   y-=5; rule();
   paragraph('Grand total: Rs '+bill.total,16,true);
+  if (bill.customerId || Number(bill.paid)>0 || bill.payments.length>0) {
+    const statusLabel=bill.paymentStatus==='paid'?'FULLY SETTLED':bill.paymentStatus==='partial'?'PARTIALLY PAID':'UNPAID';
+    paragraph('Paid till date: Rs '+bill.paid+'   |   Balance due: Rs '+bill.balance+' ('+statusLabel+')',11,true);
+    if (bill.payments.length>0) {
+      y-=2;
+      paragraph('Payment history:',9,true);
+      for (const p of [...bill.payments].reverse()) {
+        paragraph(
+          '  #'+(p.entryNumber || 1)+' '+formatBillTimestamp(p.paidAt)+' | '+p.method.toUpperCase()+': Rs '+p.amount+
+            (p.paidTillDate?' (Paid till date: Rs '+p.paidTillDate+')':'')+(p.note?' - '+p.note:''),
+          8,false
+        );
+      }
+    }
+  }
   paragraph(amountInWords(bill.total),11);
   y-=10;
   const bottomY=y;

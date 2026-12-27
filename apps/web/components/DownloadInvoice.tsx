@@ -12,7 +12,11 @@ export default function DownloadInvoice({ id, customer }: { id:string; customer:
   const filename=invoicePdfFilename(customer,id);
 
   async function prepare(action:PdfAction) {
-    const response=await fetch('/api/bills/'+encodeURIComponent(id)+'/pdf?action='+action,{cache:'no-store'});
+    const response=await fetch('/api/bills/'+encodeURIComponent(id)+'/pdf?action='+action,{cache:'no-store',credentials:'same-origin'});
+    if (response.status===401 && typeof window!=='undefined') {
+      window.dispatchEvent(new Event('fruit-auth-expired'));
+      throw new Error('Please sign in to continue.');
+    }
     if (!response.ok) {
       const data=await response.json().catch(()=>null);
       throw new Error(data?.error || 'Could not generate the PDF. Please try again.');

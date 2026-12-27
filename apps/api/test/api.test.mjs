@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import pg from 'pg';
+import { PrismaPg } from '@prisma/adapter-pg';
 import { PGlite } from '@electric-sql/pglite';
+import { PrismaClient } from '../src/generated/prisma/client.ts';
+import { seedDatabase } from '../prisma/seed.ts';
 import { createApp } from '../src/app.ts';
+import { AuthService, hashPassword, hashSessionToken } from '../src/auth.ts';
 import { BillingRepository } from '../src/repository.ts';
 import { inject } from './inject.mjs';
 import { invoicePdf } from '../src/pdf.ts';
@@ -10,38 +15,82 @@ import { billInput } from '../src/validation.ts';
 import { randomUUID } from 'node:crypto';
 import { PDFDocument } from 'pdf-lib';
 
+// Adapt single-connection PGlite to the pg.Pool interface expected by @prisma/adapter-pg.
+function createPglitePool(db) {
+  let lock = Promise.resolve();
+  const acquire = async () => {
+    let release;
+    const prev = lock;
+    lock = new Promise(resolve => { release = resolve; });
+    await prev;
+    return () => release();
+  };
+  const runQuery = async queryArg => {
+    if (typeof queryArg === 'string') {
+      const r = await db.query(queryArg);
+      return { fields: r.fields, rows: r.rows, rowCount: r.affectedRows ?? r.rows.length };
+    }
+    const { text, values = [], rowMode, types } = queryArg;
+    const parsers = types
+      ? Object.fromEntries(
+          [16, 20, 21, 23, 25, 114, 700, 701, 1000, 1005, 1007, 1009, 1015, 1016, 1021, 1022, 1082, 1114, 1184, 1231, 1700, 2950, 2951, 3802, 3807].map(
+            oid => [oid, types.getTypeParser(oid, 'text')],
+          ),
+        )
+      : undefined;
+    const r = await db.query(text, values, { rowMode, parsers });
+    return { fields: r.fields, rows: r.rows, rowCount: r.affectedRows ?? r.rows.length };
+  };
+  return Object.assign(Object.create(pg.Pool.prototype), {
+    options: {},
+    async query(queryArg) {
+      const release = await acquire();
+      try { return await runQuery(queryArg); } finally { release(); }
+    },
+    async connect() {
+      const release = await acquire();
+      return {
+        query: runQuery,
+        on() {},
+        removeListener() {},
+        release() { release(); },
+      };
+    },
+    on() {},
+    removeListener() {},
+    async end() {},
+  });
+}
+
 test('billing API with PostgreSQL-compatible SQL', async t => {
   const db = new PGlite();
-  await db.exec(await readFile(new URL('../migrations/001_initial.sql',import.meta.url),'utf8'));
-  await db.exec("INSERT INTO fruits (name,unit) VALUES (' apple ','kg'),('Fuji Apple','kg'),('Chikoo','kg')");
-  await db.exec(await readFile(new URL('../migrations/002_fruit_categories.sql',import.meta.url),'utf8'));
-  await db.exec(await readFile(new URL('../migrations/003_bill_category_snapshot.sql',import.meta.url),'utf8'));
-  await db.exec(await readFile(new URL('../migrations/004_common_fruits.sql',import.meta.url),'utf8'));
-  await db.exec(await readFile(new URL('../migrations/005_include_cherry.sql',import.meta.url),'utf8'));
-  await db.exec(await readFile(new URL('../migrations/006_generic_fruit_items.sql',import.meta.url),'utf8'));
-  await db.exec("UPDATE fruits SET unit='box' WHERE name='Fuji Apple'");
-  await db.exec(await readFile(new URL('../migrations/007_inherit_fruit_units.sql',import.meta.url),'utf8'));
-  await db.exec(await readFile(new URL('../migrations/008_yearly_bill_numbers.sql',import.meta.url),'utf8'));
-  await db.exec(await readFile(new URL('../migrations/009_archive_bills.sql',import.meta.url),'utf8'));
-  // An issued invoice must survive the naming migration with its original snapshot.
-  await db.exec("INSERT INTO bills (id,customer,total_paise,shop_snapshot,business_date) VALUES ('RS-999998','Migration test',100,'{}','2026-01-01')");
-  await db.exec("INSERT INTO bill_items (bill_id,position,fruit_id,fruit_name,quantity,unit,rate_paise,amount_paise,category_name) SELECT 'RS-999998',0,f.id,f.name,1,'kg',100,100,c.name FROM fruits f JOIN fruit_categories c ON c.id=f.category_id WHERE f.name='Fuji Apple' LIMIT 1");
-  await db.exec(await readFile(new URL('../migrations/010_rename_catalog_to_varieties.sql',import.meta.url),'utf8'));
-  const snapshot=await db.query("SELECT fruit_name,variety_name FROM bill_items WHERE bill_id='RS-999998'");
-  assert.equal(snapshot.rows[0].fruit_name,'Fuji Apple');
-  assert.equal(snapshot.rows[0].variety_name,'Apple');
-  await db.exec("DELETE FROM bill_items WHERE bill_id='RS-999998'; DELETE FROM bills WHERE id='RS-999998'");
-  const query = async (sql,params=[]) => {
-    const result = await db.query(sql,params);
-    return { ...result, rowCount:result.rows.length };
-  };
-  const pool = { query, connect:async()=>({query,release(){}}) };
-  const app = createApp(new BillingRepository(pool));
-  t.after(async()=>{ await db.close(); });
+  await db.exec(await readFile(new URL('../prisma/migrations/0001_init/migration.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../prisma/migrations/0002_customers_versioning_payments/migration.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../prisma/migrations/0003_auth_users_sessions/migration.sql',import.meta.url),'utf8'));
+  const pool = createPglitePool(db);
+  const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+  await seedDatabase(prisma);
+  // Seed idempotency check: re-running seed should not duplicate varieties or fruits.
+  await seedDatabase(prisma);
+  const ownerPassword = 'TestOwnerPassword!1';
+  const ownerUser = await prisma.user.create({
+    data: { email: 'owner@example.com', name: 'Owner', passwordHash: await hashPassword(ownerPassword), active: true },
+  });
+  const appleSeed = await prisma.fruitVariety.findFirstOrThrow({ where: { name: 'Apple' } });
+  await prisma.fruit.create({ data: { name: 'Fuji Apple', unit: 'kg', varietyId: appleSeed.id } });
+  const sapodillaSeed = await prisma.fruitVariety.findFirstOrThrow({ where: { name: 'Sapodilla' } });
+  await prisma.fruit.updateMany({ where: { varietyId: sapodillaSeed.id }, data: { name: 'Chikoo' } });
+  const app = createApp(new BillingRepository(prisma));
+  const loginRes = await inject(app, '/api/auth/login', 'POST', { email: 'owner@example.com', password: ownerPassword });
+  assert.equal(loginRes.status, 200);
+  const loginData = JSON.parse(loginRes.body.toString());
+  const authHeaders = { authorization: 'Bearer ' + loginData.token };
+  t.after(async()=>{ await prisma.$disconnect(); await db.close(); });
   async function call(path,method='GET',body) {
-    const r=await inject(app,'/api'+path,method,body);
+    const r=await inject(app,'/api'+path,method,body,authHeaders);
     return { status:r.status, data:JSON.parse(r.body.toString()) };
   }
+  const authedInject = (targetApp, url, method='GET', body) => inject(targetApp, url, method, body, authHeaders);
   const fruits = (await call('/fruits')).data;
   assert.ok(fruits.length>=120);
   assert.equal(fruits.filter(f=>f.name.trim().toLowerCase()==='apple').length,1);
@@ -104,7 +153,7 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     const r=await call('/reports/sales?from=1900-01-01&to=9999-12-31');
     assert.equal(r.data.total,'225.63'); assert.equal(r.data.bills,1);
     assert.equal(r.data.fruits[0].name,'Apple');
-    const pdf=await inject(app,'/api/bills/'+bill.id+'/pdf');
+    const pdf=await authedInject(app,'/api/bills/'+bill.id+'/pdf');
     assert.equal(pdf.status,200); assert.match(pdf.headers['content-type'],/application\/pdf/);
     assert.ok(pdf.headers['content-disposition'].includes('filename="Priya_Sharma_'+bill.id+'.pdf"'));
     assert.ok(pdf.headers['content-disposition'].includes("filename*=UTF-8''"));
@@ -114,15 +163,15 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
   });
   await t.test('PDF action versions retain the original bill creation timestamp', async()=>{
     const at='2029-01-01T18:30:05.000Z';
-    const clockApp=createApp(new BillingRepository(pool,()=>new Date(at)));
+    const clockApp=createApp(new BillingRepository(prisma,()=>new Date(at)));
     for (const action of ['download','share']) {
-      const response=await inject(clockApp,'/api/bills/'+bill.id+'/pdf?action='+action);
+      const response=await authedInject(clockApp,'/api/bills/'+bill.id+'/pdf?action='+action);
       assert.equal(response.status,200);
       const pdf=await PDFDocument.load(response.body,{updateMetadata:false});
       assert.equal(Math.floor(pdf.getCreationDate().getTime()/1000),Math.floor(new Date(bill.createdAt).getTime()/1000));
       assert.equal(pdf.getModificationDate().toISOString(),at);
     }
-    assert.equal((await inject(clockApp,'/api/bills/'+bill.id+'/pdf?action=invalid')).status,400);
+    assert.equal((await authedInject(clockApp,'/api/bills/'+bill.id+'/pdf?action=invalid')).status,400);
     assert.equal((await call('/bills/'+bill.id)).data.createdAt,bill.createdAt);
   });
   await t.test('a bill records the selected variety and its fruit', async()=>{
@@ -188,7 +237,7 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     const current=await db.query('SELECT year,last_number FROM bill_year_counters WHERE year IN (2027,2028)');
     const counters=new Map(current.rows.map(r=>[r.year,r.last_number]));
     let date='2027-12-31T18:29:59Z';
-    const repo=new BillingRepository(pool,()=>new Date(date));
+    const repo=new BillingRepository(prisma,()=>new Date(date));
     const firstInput=input(), first=await repo.createBill(firstInput), second=await repo.createBill(input());
     const format=(yy,n)=>'RS'+yy+String(n).padStart(6,'0');
     const start27=counters.get(2027)||0, start28=counters.get(2028)||0;
@@ -198,17 +247,17 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     date='2027-12-31T18:30:00Z';
     const next=await repo.createBill(input()); assert.equal(next.id,format('28',start28+1));
     assert.equal((await call('/bills/'+next.id)).data.id,next.id);
-    assert.equal((await inject(app,'/api/bills/'+next.id+'/pdf')).status,200);
+    assert.equal((await authedInject(app,'/api/bills/'+next.id+'/pdf')).status,200);
     await db.query('INSERT INTO bills (id,customer,total_paise,shop_snapshot,business_date) VALUES ($1,$2,0,$3,$4)',
       ['RS-000123','Legacy',JSON.stringify(bill.shop),'2026-01-01']);
     assert.equal((await call('/bills/RS-000123')).data.id,'RS-000123');
   });
   await t.test('IST report periods and reversible archives preserve sales counts', async()=>{
     let now='2029-01-01T18:29:59Z';
-    const repo=new BillingRepository(pool,()=>new Date(now));
+    const repo=new BillingRepository(prisma,()=>new Date(now));
     const clockApp=createApp(repo);
     async function request(path,method='GET',body) {
-      const r=await inject(clockApp,'/api'+path,method,body);
+      const r=await authedInject(clockApp,'/api'+path,method,body);
       return {status:r.status,data:JSON.parse(r.body.toString())};
     }
     const fruit=(await repo.listFruits()).find(f=>f.name==='Orange');
@@ -265,7 +314,7 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
   });
   await t.test('bill list filters and sorts before pagination', async()=>{
     let now='2030-02-01T18:29:00Z';
-    const repo=new BillingRepository(pool,()=>new Date(now));
+    const repo=new BillingRepository(prisma,()=>new Date(now));
     const filteredApp=createApp(repo);
     const fruit=(await repo.listFruits()).find(f=>f.name==='Orange');
     async function create(customer,rate) {
@@ -273,7 +322,7 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
         items:[{fruitId:fruit.id,quantity:'1',rate,unit:fruit.unit}]}));
     }
     async function list(query) {
-      const r=await inject(filteredApp,'/api/bills?'+query);
+      const r=await authedInject(filteredApp,'/api/bills?'+query);
       return {status:r.status,data:JSON.parse(r.body.toString())};
     }
     const first=await create('Filter A','10.50');
@@ -336,12 +385,16 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     assert.equal(health.status,200);
     assert.equal(health.headers.get('access-control-allow-origin'),'*');
 
-    const pdf=await app.handle(new Request('http://localhost/api/bills/'+bill.id+'/pdf',{headers:{origin:'https://example.com'}}));
+    const pdf=await app.handle(new Request('http://localhost/api/bills/'+bill.id+'/pdf',{headers:{origin:'https://example.com',...authHeaders}}));
     assert.equal(pdf.status,200);
     assert.equal(pdf.headers.get('access-control-allow-origin'),'*');
     assert.equal(pdf.headers.get('access-control-expose-headers'),'Content-Disposition');
 
-    const notFound=await app.handle(new Request('http://localhost/api/does-not-exist',{headers:{origin:'https://example.com'}}));
+    const unauth=await app.handle(new Request('http://localhost/api/fruits',{headers:{origin:'https://example.com'}}));
+    assert.equal(unauth.status,401);
+    assert.equal(unauth.headers.get('access-control-allow-origin'),'*');
+
+    const notFound=await app.handle(new Request('http://localhost/api/does-not-exist',{headers:{origin:'https://example.com',...authHeaders}}));
     assert.equal(notFound.status,404);
     assert.equal(notFound.headers.get('access-control-allow-origin'),'*');
 
@@ -351,5 +404,357 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     }));
     assert.equal(tooLarge.status,413);
     assert.equal(tooLarge.headers.get('access-control-allow-origin'),'*');
+  });
+  await t.test('customer master CRUD, bill versioning, unpaid carry-forward, payments and association', async()=>{
+    const orange=(await call('/fruits')).data.find(f=>f.name==='Orange');
+    const banana=(await call('/fruits')).data.find(f=>f.name==='Banana Fruit');
+
+    // Create, read, update, list/search customer
+    const created=await call('/customers','POST',{name:'Ramesh Gupta',address:'Mandi Road',phone:'9876543210'});
+    assert.equal(created.status,201);
+    assert.equal(created.data.name,'Ramesh Gupta');
+    assert.equal(created.data.primaryBillId,null);
+    const cid=created.data.id;
+
+    const listed=await call('/customers?q=ramesh');
+    assert.equal(listed.data.total,1);
+    assert.equal(listed.data.items[0].id,cid);
+
+    const updated=await call('/customers/'+cid,'PATCH',{name:'Ramesh Kumar',address:'Main Market',phone:'9876543211'});
+    assert.equal(updated.status,200);
+    assert.equal(updated.data.name,'Ramesh Kumar');
+
+    // Sales baseline before customer versioned bills
+    const beforeSales=(await call('/reports/sales?period=all')).data;
+
+    // Create version #1 for customer (allocates permanent primaryBillId)
+    const v1ReqId=randomUUID();
+    const v1Payload={requestId:v1ReqId,items:[{fruitId:orange.id,quantity:'10',rate:'100',unit:orange.unit}]};
+    const v1=await call('/customers/'+cid+'/bills','POST',v1Payload);
+    assert.equal(v1.status,201);
+    assert.equal(v1.data.version,1);
+    assert.equal(v1.data.isLatest,true);
+    assert.equal(v1.data.baseBillId,v1.data.id);
+    assert.equal(v1.data.itemsTotal,'1000.00');
+    assert.equal(v1.data.previousBalance,'0.00');
+    assert.equal(v1.data.total,'1000.00');
+    assert.equal(v1.data.paid,'0.00');
+    assert.equal(v1.data.balance,'1000.00');
+    assert.equal(v1.data.paymentStatus,'unpaid');
+    assert.equal(v1.data.customerSnapshot.address,'Main Market');
+
+    // Idempotent retry & conflict check
+    const v1Retry=await call('/customers/'+cid+'/bills','POST',v1Payload);
+    assert.equal(v1Retry.data.id,v1.data.id);
+    assert.equal((await call('/customers/'+cid+'/bills','POST',{...v1Payload,items:[{fruitId:banana.id,quantity:'1',rate:'10',unit:banana.unit}]})).status,409);
+
+    // Partial payment on #1
+    const p1Req=randomUUID();
+    const p1=await call('/bills/'+v1.data.id+'/payments','POST',{amount:'400',method:'upi',note:'Advance',requestId:p1Req});
+    assert.equal(p1.status,201);
+    assert.equal(p1.data.paid,'400.00');
+    assert.equal(p1.data.balance,'600.00');
+    assert.equal(p1.data.paymentStatus,'partial');
+    assert.equal(p1.data.payments.length,1);
+    // Idempotent payment retry
+    assert.equal((await call('/bills/'+v1.data.id+'/payments','POST',{amount:'400',method:'upi',requestId:p1Req})).data.paid,'400.00');
+    // Overpayment and zero payment rejected
+    assert.equal((await call('/bills/'+v1.data.id+'/payments','POST',{amount:'600.01',method:'cash'})).status,400);
+    assert.equal((await call('/bills/'+v1.data.id+'/payments','POST',{amount:'0',method:'cash'})).status,400);
+    // Delete mistaken payment then re-record
+    const deletedPay=await call('/bills/'+v1.data.id+'/payments/'+p1.data.payments[0].id,'DELETE');
+    assert.equal(deletedPay.status,200);
+    assert.equal(deletedPay.data.paid,'0.00');
+    assert.equal((await call('/bills/'+v1.data.id+'/payments','POST',{amount:'400',method:'cash',note:'Part'})).status,201);
+
+    // Create version #2 -> carries forward ₹600.00 unpaid from #1
+    const v2=await call('/customers/'+cid+'/bills','POST',{
+      requestId:randomUUID(),
+      items:[{fruitId:banana.id,quantity:'5',rate:'100',unit:banana.unit}],
+    });
+    assert.equal(v2.status,201);
+    assert.equal(v2.data.id,v1.data.id+'-v2');
+    assert.equal(v2.data.baseBillId,v1.data.id);
+    assert.equal(v2.data.previousBillId,v1.data.id);
+    assert.equal(v2.data.version,2);
+    assert.equal(v2.data.isLatest,true);
+    assert.equal(v2.data.itemsTotal,'500.00');
+    assert.equal(v2.data.previousBalance,'600.00');
+    assert.equal(v2.data.total,'1100.00');
+    assert.equal(v2.data.balance,'1100.00');
+    assert.equal(v2.data.carriedUnpaid.unpaid,'600.00');
+    assert.equal(v2.data.carriedUnpaid.fromBillId,v1.data.id);
+    assert.equal(v2.data.carriedUnpaid.items.length,1);
+    assert.equal(v2.data.versions.length,2);
+
+    // Superseded #1 cannot accept payments, delete payments, or be archived
+    const v1After=(await call('/bills/'+v1.data.id)).data;
+    assert.equal(v1After.isLatest,false);
+    assert.equal((await call('/bills/'+v1.data.id+'/payments','POST',{amount:'10',method:'cash'})).status,409);
+    assert.equal((await call('/bills/'+v1.data.id+'/payments/'+v1After.payments[0].id,'DELETE')).status,409);
+    assert.equal((await call('/bills/'+v1.data.id+'/archive','PATCH',{archived:true})).status,409);
+
+    // Sales report must NOT double-count ₹600 carried forward!
+    const midSales=(await call('/reports/sales?period=all')).data;
+    assert.equal(Math.round((Number(midSales.total)-Number(beforeSales.total))*100),150000);
+
+    // My bills latestOnly default hides superseded #1
+    const latestList=(await call('/bills?q='+encodeURIComponent(v1.data.id))).data;
+    assert.equal(latestList.total,1);
+    assert.equal(latestList.items[0].id,v2.data.id);
+    const allVersionsList=(await call('/bills?q='+encodeURIComponent(v1.data.id)+'&latestOnly=false')).data;
+    assert.equal(allVersionsList.total,2);
+
+    // PDF generation works for versioned bill with carry-forward
+    const v2Pdf=await authedInject(app,'/api/bills/'+v2.data.id+'/pdf');
+    assert.equal(v2Pdf.status,200);
+    assert.equal(v2Pdf.body.subarray(0,4).toString(),'%PDF');
+
+    // Partial pay #2 (₹300) leaving ₹800 unpaid -> #3 carries ₹800 forward
+    assert.equal((await call('/bills/'+v2.data.id+'/payments','POST',{amount:'300',method:'bank'})).status,201);
+    const v3=await call('/customers/'+cid+'/bills','POST',{
+      requestId:randomUUID(),
+      items:[{fruitId:orange.id,quantity:'2',rate:'100',unit:orange.unit}],
+    });
+    assert.equal(v3.status,201);
+    assert.equal(v3.data.version,3);
+    assert.equal(v3.data.previousBalance,'800.00');
+    assert.equal(v3.data.carriedUnpaid.previousCarried,'600.00');
+    assert.equal(v3.data.total,'1000.00');
+
+    // Fully pay #3 -> #4 carries forward ₹0.00
+    assert.equal((await call('/bills/'+v3.data.id+'/payments','POST',{amount:'1000',method:'upi'})).data.paymentStatus,'paid');
+    // Editing customer preserves historical snapshot on #1..#3 and applies to #4
+    await call('/customers/'+cid,'PATCH',{name:'Ramesh Ji',address:'New Address',phone:'9000000000'});
+    const v4=await call('/customers/'+cid+'/bills','POST',{
+      requestId:randomUUID(),
+      items:[{fruitId:banana.id,quantity:'1',rate:'50',unit:banana.unit}],
+    });
+    assert.equal(v4.status,201);
+    assert.equal(v4.data.previousBalance,'0.00');
+    assert.equal(v4.data.carriedUnpaid,null);
+    assert.equal(v4.data.total,'50.00');
+    assert.equal(v4.data.customer,'Ramesh Ji');
+    assert.equal((await call('/bills/'+v1.data.id)).data.customer,'Ramesh Kumar');
+
+    // Archiving latest blocks creating next version until restored
+    assert.equal((await call('/bills/'+v4.data.id+'/archive','PATCH',{archived:true})).status,200);
+    assert.equal((await call('/customers/'+cid+'/bills','POST',{requestId:randomUUID(),items:[{fruitId:banana.id,quantity:'1',rate:'20',unit:banana.unit}]})).status,409);
+    assert.equal((await call('/bills/'+v4.data.id+'/archive','PATCH',{archived:false})).status,200);
+
+    // Customer detail aggregates accurately
+    const detail=(await call('/customers/'+cid)).data;
+    assert.equal(detail.versionCount,4);
+    assert.equal(detail.primaryBillId,v1.data.id);
+    assert.equal(detail.totalBilled,'1750.00');
+    assert.equal(detail.totalPaid,'1700.00');
+    assert.equal(detail.balanceDue,'50.00');
+
+    // Global & filtered payments ledger tracks every payment across all versions
+    const allPays=await call('/payments');
+    assert.equal(allPays.status,200);
+    assert.equal(allPays.data.total,3);
+    assert.equal(allPays.data.totalAmount,'1700.00');
+    const custPays=await call('/payments?customerId='+cid);
+    assert.equal(custPays.data.total,3);
+    assert.equal(custPays.data.totalAmount,'1700.00');
+    assert.ok(custPays.data.items.some(p=>p.billId===v1.data.id && p.amount==='400.00' && p.isLatest===false && p.note==='Part'));
+    assert.ok(custPays.data.items.some(p=>p.billId===v2.data.id && p.amount==='300.00' && p.method==='bank'));
+    assert.ok(custPays.data.items.some(p=>p.billId===v3.data.id && p.amount==='1000.00' && p.method==='upi'));
+    const upiPays=await call('/payments?method=upi');
+    assert.equal(upiPays.data.total,1);
+    assert.equal(upiPays.data.totalAmount,'1000.00');
+    const notePays=await call('/payments?q=Part');
+    assert.equal(notePays.data.total,1);
+    assert.equal(notePays.data.items[0].amount,'400.00');
+    assert.equal((await call('/payments?method=invalid')).status,400);
+    assert.equal((await call('/payments?from=2026-12-31&to=2026-01-01')).status,400);
+    assert.equal((await call('/payments?customerId=bad-uuid')).status,400);
+
+    // Associate multiple direct bills to the same customer (each becomes its own independent chain)
+    const c2=(await call('/customers','POST',{name:'Sita Devi',address:'',phone:''})).data;
+    const direct=(await call('/bills','POST',{customer:'Sita',requestId:randomUUID(),items:[{fruitId:orange.id,quantity:'3',rate:'100',unit:orange.unit}]})).data;
+    const assocSecondOnCid=await call('/customers/'+cid+'/bills/associate','POST',{billId:direct.id});
+    assert.equal(assocSecondOnCid.status,200);
+    assert.equal(assocSecondOnCid.data.baseBillId,direct.id);
+    assert.equal(assocSecondOnCid.data.customerId,cid);
+    const cidAfterMulti=(await call('/customers/'+cid)).data;
+    assert.equal(cidAfterMulti.chainCount,2);
+    assert.equal(cidAfterMulti.chains.length,2);
+    assert.equal(cidAfterMulti.balanceDue,'350.00'); // 50 from v4 + 300 from direct
+
+    // Ambiguous customer bill creation without baseBillId/startNewChain is rejected when >1 chain
+    assert.equal((await call('/customers/'+cid+'/bills','POST',{requestId:randomUUID(),items:[{fruitId:banana.id,quantity:'1',rate:'20',unit:banana.unit}]})).status,400);
+
+    // Explicitly versioning direct.id chain carries ONLY direct.id's 300.00 unpaid (not v4's 50.00!)
+    const directV2=await call('/customers/'+cid+'/bills','POST',{
+      baseBillId:direct.id,
+      requestId:randomUUID(),
+      items:[{fruitId:banana.id,quantity:'1',rate:'50',unit:banana.unit}],
+      initialPayment:'150',
+      paymentMethod:'upi',
+      paymentNote:'Part at billing',
+    });
+    assert.equal(directV2.status,201);
+    assert.equal(directV2.data.id,direct.id+'-v2');
+    assert.equal(directV2.data.previousBalance,'300.00');
+    assert.equal(directV2.data.total,'350.00');
+    assert.equal(directV2.data.paid,'150.00');
+    assert.equal(directV2.data.balance,'200.00');
+    assert.equal(directV2.data.paymentStatus,'partial');
+    assert.equal(directV2.data.payments[0].entryNumber,1);
+    assert.equal(directV2.data.payments[0].paidTillDate,'150.00');
+
+    // Start a brand-new separate chain for the same customer (0 carry-forward)
+    const freshChain=await call('/customers/'+cid+'/bills','POST',{
+      startNewChain:true,
+      requestId:randomUUID(),
+      items:[{fruitId:banana.id,quantity:'2',rate:'40',unit:banana.unit}],
+      paymentStatus:'paid',
+      paymentMethod:'cash',
+    });
+    assert.equal(freshChain.status,201);
+    assert.equal(freshChain.data.version,1);
+    assert.equal(freshChain.data.previousBalance,'0.00');
+    assert.equal(freshChain.data.total,'80.00');
+    assert.equal(freshChain.data.paid,'80.00');
+    assert.equal(freshChain.data.paymentStatus,'paid');
+    assert.equal((await call('/customers/'+cid)).data.chainCount,3);
+
+    // Cannot associate already-assigned bill to another customer
+    const c3=(await call('/customers','POST',{name:'Other',address:'',phone:''})).data;
+    assert.equal((await call('/customers/'+c3.id+'/bills/associate','POST',{billId:direct.id})).status,409);
+
+    // Direct bill: mark paid at creation & partial payment history (no bill versioning)
+    const directPaid=await call('/bills','POST',{
+      customer:'Cash Walk-in',
+      requestId:randomUUID(),
+      items:[{fruitId:orange.id,quantity:'2',rate:'50',unit:orange.unit}],
+      paymentStatus:'paid',
+      paymentMethod:'upi',
+      paymentNote:'Paid instantly',
+    });
+    assert.equal(directPaid.status,201);
+    assert.equal(directPaid.data.paymentStatus,'paid');
+    assert.equal(directPaid.data.paid,'100.00');
+    assert.equal(directPaid.data.balance,'0.00');
+    assert.equal(directPaid.data.payments.length,1);
+
+    const directSeq=await call('/bills','POST',{
+      customer:'Direct Partial',
+      requestId:randomUUID(),
+      items:[{fruitId:orange.id,quantity:'10',rate:'100',unit:orange.unit}],
+      paymentStatus:'unpaid',
+    });
+    assert.equal(directSeq.data.paymentStatus,'unpaid');
+    await call('/bills/'+directSeq.data.id+'/payments','POST',{amount:'300',method:'cash',note:'1st'});
+    await call('/bills/'+directSeq.data.id+'/payments','POST',{amount:'400',method:'upi',note:'2nd'});
+    const settled=await call('/bills/'+directSeq.data.id+'/payments','POST',{amount:'300',method:'bank',note:'Final'});
+    assert.equal(settled.data.paymentStatus,'paid');
+    assert.equal(settled.data.version,1);
+    assert.equal(settled.data.payments.length,3);
+    // Newest-first, with exact chronological running totals
+    assert.equal(settled.data.payments[0].entryNumber,3);
+    assert.equal(settled.data.payments[0].paidTillDate,'1000.00');
+    assert.equal(settled.data.payments[0].balanceAfter,'0.00');
+    assert.equal(settled.data.payments[1].entryNumber,2);
+    assert.equal(settled.data.payments[1].paidTillDate,'700.00');
+    assert.equal(settled.data.payments[1].balanceAfter,'300.00');
+    assert.equal(settled.data.payments[2].entryNumber,1);
+    assert.equal(settled.data.payments[2].paidTillDate,'300.00');
+    assert.equal(settled.data.payments[2].balanceAfter,'700.00');
+
+    // Soft-delete customer hides from master while preserving historical bills
+    assert.equal((await call('/customers/'+c2.id,'DELETE')).status,200);
+    assert.equal((await call('/customers/'+c2.id)).status,404);
+    assert.equal((await call('/bills/'+directV2.data.id)).status,200);
+  });
+  await t.test('email/password auth, hashed sessions, cookies, password change, logout, and rate limiting', async()=>{
+    // Protected endpoints reject unauthenticated requests
+    for (const path of ['/fruits','/bills','/customers','/payments','/shop','/auth/me']) {
+      const r=await inject(app,'/api'+path);
+      assert.equal(r.status,401,path);
+      assert.equal(r.headers['cache-control'],'no-store');
+      assert.equal(r.headers['x-content-type-options'],'nosniff');
+      assert.equal(r.headers['x-frame-options'],'DENY');
+    }
+    assert.equal((await inject(app,'/api/health')).status,200);
+
+    // Wrong password & unknown email return identical generic error
+    const badPass=await inject(app,'/api/auth/login','POST',{email:'owner@example.com',password:'WrongPass123!'});
+    const badEmail=await inject(app,'/api/auth/login','POST',{email:'nobody@example.com',password:'WrongPass123!'});
+    assert.equal(badPass.status,401);
+    assert.equal(badEmail.status,401);
+    assert.equal(JSON.parse(badPass.body.toString()).error,JSON.parse(badEmail.body.toString()).error);
+
+    // Login sets HttpOnly SameSite=Lax cookie and never exposes passwordHash/tokenHash
+    assert.equal(loginData.user.email,'owner@example.com');
+    assert.equal('passwordHash' in loginData.user,false);
+    assert.equal('tokenHash' in loginData,false);
+    const cookieHeader=loginRes.headers['set-cookie'] || '';
+    assert.match(cookieHeader,/fruit_session=/);
+    assert.match(cookieHeader,/HttpOnly/i);
+    assert.match(cookieHeader,/SameSite=Lax/i);
+    const cookiePair=cookieHeader.split(';')[0];
+
+    // DB stores only SHA-256 tokenHash, never the raw session token
+    const storedSession=await prisma.session.findUnique({where:{tokenHash:hashSessionToken(loginData.token)}});
+    assert.ok(storedSession);
+    assert.notEqual(storedSession.tokenHash,loginData.token);
+
+    // Cookie authentication works on /auth/me and PDF download
+    const meCookie=await inject(app,'/api/auth/me','GET',undefined,{cookie:cookiePair});
+    assert.equal(meCookie.status,200);
+    assert.equal(JSON.parse(meCookie.body.toString()).user.id,ownerUser.id);
+    const pdfCookie=await inject(app,'/api/bills/'+bill.id+'/pdf','GET',undefined,{cookie:cookiePair});
+    assert.equal(pdfCookie.status,200);
+
+    // Second session created to test revocation on password change
+    const secondLogin=await inject(app,'/api/auth/login','POST',{email:'OWNER@EXAMPLE.COM',password:ownerPassword});
+    assert.equal(secondLogin.status,200);
+    const secondToken=JSON.parse(secondLogin.body.toString()).token;
+    const secondHeaders={authorization:'Bearer '+secondToken};
+
+    // Change password validation
+    assert.equal((await inject(app,'/api/auth/change-password','POST',{currentPassword:'WrongPass123!',newPassword:'NewStrongPass!2'},secondHeaders)).status,400);
+    assert.equal((await inject(app,'/api/auth/change-password','POST',{currentPassword:ownerPassword,newPassword:'short'},secondHeaders)).status,400);
+    const changed=await inject(app,'/api/auth/change-password','POST',{currentPassword:ownerPassword,newPassword:'NewStrongPass!2'},secondHeaders);
+    assert.equal(changed.status,200);
+
+    // Earlier session is revoked, current session stays active
+    assert.equal((await inject(app,'/api/auth/me','GET',undefined,authHeaders)).status,401);
+    assert.equal((await inject(app,'/api/auth/me','GET',undefined,secondHeaders)).status,200);
+    // Old password fails, new password succeeds
+    assert.equal((await inject(app,'/api/auth/login','POST',{email:'owner@example.com',password:ownerPassword})).status,401);
+    const relogin=await inject(app,'/api/auth/login','POST',{email:'owner@example.com',password:'NewStrongPass!2'});
+    assert.equal(relogin.status,200);
+
+    // Logout revokes token server-side and clears cookie
+    const logoutRes=await inject(app,'/api/auth/logout','POST',undefined,secondHeaders);
+    assert.equal(logoutRes.status,200);
+    assert.match(logoutRes.headers['set-cookie']||'',/Max-Age=0/i);
+    assert.equal((await inject(app,'/api/auth/me','GET',undefined,secondHeaders)).status,401);
+
+    // Expired session is rejected
+    const expiredAuth=new AuthService(prisma,()=>new Date('2099-01-01T00:00:00Z'));
+    const expiredApp=createApp(new BillingRepository(prisma),expiredAuth);
+    const reloginToken=JSON.parse(relogin.body.toString()).token;
+    assert.equal((await inject(expiredApp,'/api/auth/me','GET',undefined,{authorization:'Bearer '+reloginToken})).status,401);
+
+    // Deactivated user's session is rejected immediately
+    const activeLogin=await inject(app,'/api/auth/login','POST',{email:'owner@example.com',password:'NewStrongPass!2'});
+    const activeToken=JSON.parse(activeLogin.body.toString()).token;
+    await prisma.user.update({where:{id:ownerUser.id},data:{active:false}});
+    assert.equal((await inject(app,'/api/auth/me','GET',undefined,{authorization:'Bearer '+activeToken})).status,401);
+    await prisma.user.update({where:{id:ownerUser.id},data:{active:true}});
+
+    // Rate limiting triggers 429 after 10 failed login attempts from same IP + email
+    const limiterApp=createApp(new BillingRepository(prisma));
+    for (let i=0;i<10;i++) {
+      const r=await inject(limiterApp,'/api/auth/login','POST',{email:'rate@example.com',password:'WrongPass123!'},{'x-forwarded-for':'203.0.113.10'});
+      assert.equal(r.status,401);
+    }
+    const throttled=await inject(limiterApp,'/api/auth/login','POST',{email:'rate@example.com',password:'WrongPass123!'},{'x-forwarded-for':'203.0.113.10'});
+    assert.equal(throttled.status,429);
   });
 });

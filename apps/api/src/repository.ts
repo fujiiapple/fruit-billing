@@ -1,271 +1,1465 @@
-import type { Pool, PoolClient } from 'pg';
-import type { Bill, BillInput, BillQuery, FruitInput, FruitGroupInput, FruitEditorInput, Shop } from './domain.ts';
-
-type Executor=Pick<PoolClient,'query'>;
-type FruitRow={id:string; name:string; unit:string; photo:string; variety_id:string; variety_name:string; variety_aliases:string[]; variety_common:boolean};
-type ShopRow=Shop;
-type SummaryRow={id:string; customer:string; total_paise:string|number; business_date:string; created_at:Date|string; archived_at:Date|string|null};
-function isConflict(error:unknown):boolean {
-  return typeof error==='object' && error!==null && 'code' in error && error.code==='23505';
-}
 import { businessDate, moneyString } from '@fruit/billing';
+import { Prisma, type PrismaClient } from './generated/prisma/client.ts';
+import type {
+  Bill,
+  BillQuery,
+  BillInput,
+  BillSummary,
+  BillVersionSummary,
+  CarriedUnpaid,
+  CustomerBillChain,
+  CustomerBillInput,
+  CustomerDetail,
+  CustomerInput,
+  CustomerSnapshot,
+  CustomerSummary,
+  FruitEditorInput,
+  FruitGroupInput,
+  FruitInput,
+  Payment,
+  PaymentInput,
+  PaymentMethod,
+  PaymentQuery,
+  PaymentRecord,
+  PaymentStatus,
+  Shop,
+} from './domain.ts';
 import { HttpError } from './validation.ts';
-const fruit = (r:FruitRow) => ({ id: r.id, name: r.name, unit: r.unit, photo: r.photo,
-  varietyId:r.variety_id, varietyName:r.variety_name, varietyAliases:r.variety_aliases, varietyCommon:r.variety_common });
-const fruitSelect = 'SELECT f.*, c.name AS variety_name, c.aliases AS variety_aliases, c.is_common AS variety_common FROM fruits f JOIN fruit_varieties c ON c.id=f.variety_id';
-const shop = (r:ShopRow) => ({ name: r.name, vendor: r.vendor, address: r.address, phone: r.phone, signature: r.signature });
-const summary = (r:SummaryRow) => ({ id: r.id, customer: r.customer, total: moneyString(Number(r.total_paise)),
-  date: r.business_date, createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
-  archivedAt: r.archived_at instanceof Date ? r.archived_at.toISOString() : r.archived_at });
-const billColumns = "id, customer, total_paise, to_char(business_date, 'YYYY-MM-DD') AS business_date, created_at, archived_at, shop_snapshot";
+
+type DbClient = PrismaClient | Prisma.TransactionClient;
+
+type FruitWithVariety = Prisma.FruitGetPayload<{ include: { variety: true } }>;
+type LockedFruitRow = {
+  id: string;
+  name: string;
+  variety_name: string;
+  variety_aliases: string[];
+};
+type LockedBillRow = {
+  id: string;
+  customer_id: string | null;
+  base_bill_id: string | null;
+  version: number;
+  is_latest: boolean;
+  total_paise: bigint;
+  paid_paise: bigint;
+  items_total_paise: bigint;
+  previous_balance_paise: bigint;
+  archived_at: Date | null;
+};
+
+const fruit = (f: FruitWithVariety) => ({
+  id: f.id,
+  name: f.name,
+  unit: f.unit,
+  photo: f.photo,
+  varietyId: f.varietyId,
+  varietyName: f.variety.name,
+  varietyAliases: f.variety.aliases,
+  varietyCommon: f.variety.isCommon,
+});
+
+const shop = (s: { name: string; vendor: string; address: string; phone: string; signature: string }): Shop => ({
+  name: s.name,
+  vendor: s.vendor,
+  address: s.address,
+  phone: s.phone,
+  signature: s.signature,
+});
+
+const isoDate = (value: Date | string): string =>
+  value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
+
+const parseDate = (value: string): Date => new Date(value + 'T00:00:00.000Z');
+
+function paymentStatus(totalPaise: bigint, paidPaise: bigint): PaymentStatus {
+  if (paidPaise >= totalPaise) return 'paid';
+  if (paidPaise > 0n) return 'partial';
+  return 'unpaid';
+}
+
+const billVersionSummary = (b: {
+  id: string;
+  baseBillId: string | null;
+  version: number;
+  isLatest: boolean;
+  businessDate: Date;
+  createdAt: Date;
+  archivedAt: Date | null;
+  itemsTotalPaise: bigint;
+  previousBalancePaise: bigint;
+  totalPaise: bigint;
+  paidPaise: bigint;
+}): BillVersionSummary => {
+  const balance = b.totalPaise - b.paidPaise;
+  return {
+    id: b.id,
+    baseBillId: b.baseBillId,
+    version: b.version,
+    isLatest: b.isLatest,
+    date: isoDate(b.businessDate),
+    createdAt: b.createdAt.toISOString(),
+    archivedAt: b.archivedAt ? b.archivedAt.toISOString() : null,
+    itemsTotal: moneyString(Number(b.itemsTotalPaise)),
+    previousBalance: moneyString(Number(b.previousBalancePaise)),
+    total: moneyString(Number(b.totalPaise)),
+    paid: moneyString(Number(b.paidPaise)),
+    balance: moneyString(Number(balance > 0n ? balance : 0n)),
+    paymentStatus: paymentStatus(b.totalPaise, b.paidPaise),
+  };
+};
+
+const summary = (b: {
+  id: string;
+  customer: string;
+  customerId: string | null;
+  baseBillId: string | null;
+  previousBillId: string | null;
+  version: number;
+  isLatest: boolean;
+  itemsTotalPaise: bigint;
+  previousBalancePaise: bigint;
+  totalPaise: bigint;
+  paidPaise: bigint;
+  businessDate: Date;
+  createdAt: Date;
+  archivedAt: Date | null;
+}): BillSummary => ({
+  ...billVersionSummary(b),
+  customer: b.customer,
+  customerId: b.customerId,
+  previousBillId: b.previousBillId,
+});
+
+const formatPayment = (p: {
+  id: string;
+  amountPaise: bigint;
+  method: string;
+  note: string;
+  paidAt: Date;
+}): Payment => ({
+  id: p.id,
+  amount: moneyString(Number(p.amountPaise)),
+  method: p.method as PaymentMethod,
+  note: p.note,
+  paidAt: p.paidAt.toISOString(),
+});
+
+function formatPaymentsWithRunningTotals(
+  payments: { id: string; amountPaise: bigint; method: string; note: string; paidAt: Date }[],
+  totalPaise: bigint,
+): Payment[] {
+  // Input arrives newest-first; walk oldest-first to compute exact running totals.
+  const chronological = [...payments].reverse();
+  let running = 0n;
+  const computed = chronological.map((p, index) => {
+    running += p.amountPaise;
+    const balance = totalPaise - running;
+    return {
+      ...formatPayment(p),
+      entryNumber: index + 1,
+      paidTillDate: moneyString(Number(running)),
+      balanceAfter: moneyString(Number(balance > 0n ? balance : 0n)),
+    };
+  });
+  return computed.reverse();
+}
+
+const formatCustomerSummary = (
+  c: {
+    id: string;
+    name: string;
+    address: string;
+    phone: string;
+    primaryBillId: string | null;
+    active: boolean;
+    createdAt: Date;
+    updatedAt: Date;
+  },
+  latestBills: {
+    id: string;
+    version: number;
+    totalPaise: bigint;
+    paidPaise: bigint;
+  }[],
+  versionCount: number,
+): CustomerSummary => {
+  const primary = latestBills[0] ?? null;
+  const totalDue = latestBills.reduce((sum, b) => {
+    const rem = b.totalPaise - b.paidPaise;
+    return sum + (rem > 0n ? rem : 0n);
+  }, 0n);
+  const totalLatest = latestBills.reduce((sum, b) => sum + b.totalPaise, 0n);
+  const totalLatestPaid = latestBills.reduce((sum, b) => sum + b.paidPaise, 0n);
+  return {
+    id: c.id,
+    name: c.name,
+    address: c.address,
+    phone: c.phone,
+    primaryBillId: c.primaryBillId,
+    active: c.active,
+    createdAt: c.createdAt.toISOString(),
+    updatedAt: c.updatedAt.toISOString(),
+    latestBillId: primary?.id ?? null,
+    latestVersion: primary?.version ?? 0,
+    latestBillTotal: moneyString(Number(totalLatest)),
+    latestBillPaid: moneyString(Number(totalLatestPaid)),
+    balanceDue: moneyString(Number(totalDue)),
+    paymentStatus: latestBills.length ? paymentStatus(totalLatest, totalLatestPaid) : null,
+    versionCount,
+    chainCount: latestBills.length,
+  };
+};
+
+function isConflict(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    if (error.code === 'P2002') return true;
+  }
+  if (typeof error === 'object' && error !== null) {
+    if ('code' in error && (error.code === '23505' || error.code === 'P2002')) return true;
+    if ('meta' in error && typeof error.meta === 'object' && error.meta !== null) {
+      const meta = error.meta as { driverAdapterError?: { cause?: { originalCode?: string } } };
+      if (meta.driverAdapterError?.cause?.originalCode === '23505') return true;
+    }
+  }
+  return false;
+}
 
 export class BillingRepository {
-  pool:Pool;
-  now:()=>Date;
-  constructor(pool:Pool, now:()=>Date=()=>new Date()) { this.pool=pool; this.now=now; }
+  prisma: PrismaClient;
+  now: () => Date;
+
+  constructor(prisma: PrismaClient, now: () => Date = () => new Date()) {
+    this.prisma = prisma;
+    this.now = now;
+  }
+
   async listFruits() {
-    const r = await this.pool.query(fruitSelect + ' WHERE f.catalog_visible ORDER BY c.name, f.name, f.id');
-    return r.rows.map(fruit);
+    const rows = await this.prisma.fruit.findMany({
+      where: { catalogVisible: true },
+      include: { variety: true },
+      orderBy: [{ variety: { name: 'asc' } }, { name: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(fruit);
   }
-  async resolveVariety(client:PoolClient, name:string) {
-    const found = await client.query(
-      'SELECT id FROM fruit_varieties c WHERE lower(btrim(c.name))=lower(btrim($1)) OR EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE lower(btrim(a))=lower(btrim($1))) ORDER BY (lower(btrim(c.name))=lower(btrim($1))) DESC LIMIT 1', [name]);
-    if (found.rowCount) return found.rows[0].id;
-    const inserted = await client.query('INSERT INTO fruit_varieties (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING id',[name]);
-    if (inserted.rowCount) return inserted.rows[0].id;
-    const existing = await client.query('SELECT id FROM fruit_varieties WHERE lower(btrim(name))=lower(btrim($1))',[name]);
-    return existing.rows[0].id;
+
+  async resolveVariety(tx: Prisma.TransactionClient, name: string): Promise<string> {
+    const found = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM fruit_varieties c
+      WHERE lower(btrim(c.name)) = lower(btrim(${name}))
+        OR EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE lower(btrim(a)) = lower(btrim(${name})))
+      ORDER BY (lower(btrim(c.name)) = lower(btrim(${name}))) DESC
+      LIMIT 1
+    `;
+    if (found.length) return found[0].id;
+    const inserted = await tx.$queryRaw<{ id: string }[]>`
+      INSERT INTO fruit_varieties (name) VALUES (${name})
+      ON CONFLICT DO NOTHING
+      RETURNING id
+    `;
+    if (inserted.length) return inserted[0].id;
+    const existing = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM fruit_varieties WHERE lower(btrim(name)) = lower(btrim(${name})) LIMIT 1
+    `;
+    return existing[0].id;
   }
-  async inTransaction<T>(work:(client:PoolClient)=>Promise<T>, conflictMessage:string):Promise<T> {
-    const client=await this.pool.connect();
-    let transaction=false;
+
+  async inTransaction<T>(
+    work: (tx: Prisma.TransactionClient) => Promise<T>,
+    conflictMessage: string,
+  ): Promise<T> {
     try {
-      await client.query('BEGIN'); transaction=true;
-      const result=await work(client);
-      await client.query('COMMIT'); transaction=false;
-      return result;
-    } catch(e) {
-      if (transaction) await client.query('ROLLBACK');
-      if (isConflict(e)) throw new HttpError(409,conflictMessage);
+      return await this.prisma.$transaction(work);
+    } catch (e) {
+      if (isConflict(e)) throw new HttpError(409, conflictMessage);
       throw e;
-    } finally { client.release(); }
-  }
-  async saveFruit(id:string|null, f:FruitInput) {
-    return this.inTransaction(client=>this.saveFruitInTransaction(client,id,f),'This fruit already exists in that variety.');
-  }
-  async saveFruitInTransaction(client:PoolClient,id:string|null,f:FruitInput) {
-    let varietyId='';
-    if (id) {
-      const old = await client.query('SELECT variety_id FROM fruits WHERE id=$1 AND catalog_visible',[id]);
-      if (!old.rowCount) throw new HttpError(404,'Fruit not found.');
-      varietyId=old.rows[0].variety_id;
     }
-    if (f.varietyName || !id) varietyId=await this.resolveVariety(client,f.varietyName || f.name);
-    await client.query('SELECT id FROM fruit_varieties WHERE id=$1 FOR UPDATE',[varietyId]);
-    const base=await client.query(
-      `SELECT f.id,f.unit FROM fruits f JOIN fruit_varieties c ON c.id=f.variety_id
-       WHERE f.variety_id=$1 AND f.catalog_visible ORDER BY
-       CASE WHEN lower(btrim(f.name))=lower(btrim(c.name)) THEN 0
-         WHEN EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE lower(btrim(a))=lower(btrim(f.name))) THEN 1 ELSE 2 END,
-       f.created_at,f.id LIMIT 1`,[varietyId]);
-    const isBase=Boolean(id && base.rows[0]?.id===id.toLowerCase());
-    const unit=base.rowCount && !isBase ? base.rows[0].unit : f.unit;
-    const duplicate=await client.query(
-      `SELECT f.id FROM fruits f JOIN fruit_varieties c ON c.id=f.variety_id
-       WHERE f.variety_id=$1 AND f.catalog_visible AND ($3::uuid IS NULL OR f.id<>$3::uuid)
-         AND (lower(btrim(f.name))=lower(btrim($2)) OR (
-           (lower(btrim(c.name))=lower(btrim($2)) OR EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE lower(btrim(a))=lower(btrim($2))))
-           AND (lower(btrim(f.name))=lower(btrim(c.name)) OR EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE lower(btrim(a))=lower(btrim(f.name))))
-         )) LIMIT 1`,[varietyId,f.name,id]);
-    if (duplicate.rowCount) throw new HttpError(409,'This fruit already exists in that variety.');
-    let saved;
+  }
+
+  async saveFruit(id: string | null, f: FruitInput) {
+    return this.inTransaction(
+      tx => this.saveFruitInTransaction(tx, id, f),
+      'This fruit already exists in that variety.',
+    );
+  }
+
+  async saveFruitInTransaction(tx: Prisma.TransactionClient, id: string | null, f: FruitInput) {
+    let varietyId = '';
     if (id) {
-      saved=await client.query('UPDATE fruits SET name=$2,unit=$3,photo=COALESCE($4,photo),variety_id=$5 WHERE id=$1 RETURNING id',
-        [id,f.name,unit,f.photo ?? null,varietyId]);
-    } else {
-      saved=await client.query('INSERT INTO fruits (name,unit,photo,variety_id) VALUES ($1,$2,$3,$4) RETURNING id',
-        [f.name,unit,f.photo || '',varietyId]);
+      const old = await tx.fruit.findFirst({
+        where: { id, catalogVisible: true },
+        select: { varietyId: true },
+      });
+      if (!old) throw new HttpError(404, 'Fruit not found.');
+      varietyId = old.varietyId;
     }
+    if (f.varietyName || !id) {
+      varietyId = await this.resolveVariety(tx, f.varietyName || f.name);
+    }
+    await tx.$queryRaw`SELECT id FROM fruit_varieties WHERE id = ${varietyId}::uuid FOR UPDATE`;
+
+    const base = await tx.$queryRaw<{ id: string; unit: string }[]>`
+      SELECT f.id, f.unit
+      FROM fruits f
+      JOIN fruit_varieties c ON c.id = f.variety_id
+      WHERE f.variety_id = ${varietyId}::uuid AND f.catalog_visible
+      ORDER BY
+        CASE
+          WHEN lower(btrim(f.name)) = lower(btrim(c.name)) THEN 0
+          WHEN EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE lower(btrim(a)) = lower(btrim(f.name))) THEN 1
+          ELSE 2
+        END,
+        f.created_at,
+        f.id
+      LIMIT 1
+    `;
+    const isBase = Boolean(id && base[0]?.id === id.toLowerCase());
+    const unit = base.length && !isBase ? base[0].unit : f.unit;
+
+    const duplicate = await tx.$queryRaw<{ id: string }[]>`
+      SELECT f.id
+      FROM fruits f
+      JOIN fruit_varieties c ON c.id = f.variety_id
+      WHERE f.variety_id = ${varietyId}::uuid
+        AND f.catalog_visible
+        AND (${id}::uuid IS NULL OR f.id <> ${id}::uuid)
+        AND (
+          lower(btrim(f.name)) = lower(btrim(${f.name}))
+          OR (
+            (lower(btrim(c.name)) = lower(btrim(${f.name})) OR EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE lower(btrim(a)) = lower(btrim(${f.name}))))
+            AND (lower(btrim(f.name)) = lower(btrim(c.name)) OR EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE lower(btrim(a)) = lower(btrim(f.name))))
+          )
+        )
+      LIMIT 1
+    `;
+    if (duplicate.length) throw new HttpError(409, 'This fruit already exists in that variety.');
+
+    const saved = id
+      ? await tx.fruit.update({
+          where: { id },
+          data: {
+            name: f.name,
+            unit,
+            ...(f.photo !== undefined ? { photo: f.photo } : {}),
+            varietyId,
+          },
+          select: { id: true },
+        })
+      : await tx.fruit.create({
+          data: {
+            name: f.name,
+            unit,
+            photo: f.photo || '',
+            varietyId,
+          },
+          select: { id: true },
+        });
+
     if (isBase) {
-      await client.query('UPDATE fruits SET unit=$2 WHERE variety_id=$1',[varietyId,unit]);
+      await tx.fruit.updateMany({ where: { varietyId }, data: { unit } });
     }
-    const result=await client.query(fruitSelect+' WHERE f.id=$1',[saved.rows[0].id]);
-    return fruit(result.rows[0]);
+    const result = await tx.fruit.findUniqueOrThrow({
+      where: { id: saved.id },
+      include: { variety: true },
+    });
+    return fruit(result);
   }
-  async createFruit(f:FruitInput) { return this.saveFruit(null,f); }
-  async updateFruit(id:string,f:FruitInput) { return this.saveFruit(id,f); }
-  async updateFruitGroup(id:string,input:FruitGroupInput) {
-    return this.inTransaction(client=>this.updateFruitGroupInTransaction(client,id,input),'This fruit already exists.');
+
+  async createFruit(f: FruitInput) {
+    return this.saveFruit(null, f);
   }
-  async updateFruitGroupInTransaction(client:PoolClient,id:string,input:FruitGroupInput) {
-    const group=await client.query('SELECT * FROM fruit_varieties WHERE id=$1 FOR UPDATE',[id]);
-    if (!group.rowCount) throw new HttpError(404,'Fruit not found.');
-    const old=group.rows[0];
-    const conflict=await client.query(
-      'SELECT id FROM fruit_varieties c WHERE id<>$1 AND (lower(btrim(name))=lower(btrim($2)) OR EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE lower(btrim(a))=lower(btrim($2)))) LIMIT 1',
-      [id,input.name]);
-    if (conflict.rowCount) throw new HttpError(409,'This fruit already exists.');
-    const base=await client.query(
-      'SELECT id FROM fruits f WHERE variety_id=$1 AND catalog_visible AND (lower(btrim(f.name))=lower(btrim($2)) OR EXISTS (SELECT 1 FROM unnest($3::text[]) a WHERE lower(btrim(a))=lower(btrim(f.name)))) ORDER BY (lower(btrim(f.name))=lower(btrim($2))) DESC,created_at,id LIMIT 1',
-      [id,old.name,old.aliases]);
-    await client.query('UPDATE fruit_varieties SET name=$2,is_common=$3 WHERE id=$1',[id,input.name,input.isCommon ?? old.is_common]);
-    let fruitId;
-    if (base.rowCount) {
-      fruitId=base.rows[0].id;
-      await client.query('UPDATE fruits SET name=$2,unit=$3,photo=COALESCE($4,photo) WHERE id=$1',
-        [fruitId,input.name,input.unit,input.photo ?? null]);
+
+  async updateFruit(id: string, f: FruitInput) {
+    return this.saveFruit(id, f);
+  }
+
+  async updateFruitGroup(id: string, input: FruitGroupInput) {
+    return this.inTransaction(
+      tx => this.updateFruitGroupInTransaction(tx, id, input),
+      'This fruit already exists.',
+    );
+  }
+
+  async updateFruitGroupInTransaction(tx: Prisma.TransactionClient, id: string, input: FruitGroupInput) {
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM fruit_varieties WHERE id = ${id}::uuid FOR UPDATE
+    `;
+    if (!locked.length) throw new HttpError(404, 'Fruit not found.');
+    const old = await tx.fruitVariety.findUniqueOrThrow({ where: { id } });
+
+    const conflict = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM fruit_varieties c
+      WHERE id <> ${id}::uuid
+        AND (
+          lower(btrim(name)) = lower(btrim(${input.name}))
+          OR EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE lower(btrim(a)) = lower(btrim(${input.name})))
+        )
+      LIMIT 1
+    `;
+    if (conflict.length) throw new HttpError(409, 'This fruit already exists.');
+
+    const base = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM fruits f
+      WHERE variety_id = ${id}::uuid
+        AND catalog_visible
+        AND (
+          lower(btrim(f.name)) = lower(btrim(${old.name}))
+          OR EXISTS (SELECT 1 FROM unnest(${old.aliases}::text[]) a WHERE lower(btrim(a)) = lower(btrim(f.name)))
+        )
+      ORDER BY (lower(btrim(f.name)) = lower(btrim(${old.name}))) DESC, created_at, id
+      LIMIT 1
+    `;
+
+    await tx.fruitVariety.update({
+      where: { id },
+      data: { name: input.name, isCommon: input.isCommon ?? old.isCommon },
+    });
+
+    let fruitId: string;
+    if (base.length) {
+      fruitId = base[0].id;
+      await tx.fruit.update({
+        where: { id: fruitId },
+        data: {
+          name: input.name,
+          unit: input.unit,
+          ...(input.photo !== undefined ? { photo: input.photo } : {}),
+        },
+      });
     } else {
-      const created=await client.query('INSERT INTO fruits (variety_id,name,unit,photo) VALUES ($1,$2,$3,$4) RETURNING id',
-        [id,input.name,input.unit,input.photo || '']);
-      fruitId=created.rows[0].id;
+      const created = await tx.fruit.create({
+        data: {
+          varietyId: id,
+          name: input.name,
+          unit: input.unit,
+          photo: input.photo || '',
+        },
+        select: { id: true },
+      });
+      fruitId = created.id;
     }
-    await client.query('UPDATE fruits SET unit=$2 WHERE variety_id=$1',[id,input.unit]);
-    const result=await client.query(fruitSelect+' WHERE f.id=$1',[fruitId]);
-    return fruit(result.rows[0]);
+
+    await tx.fruit.updateMany({ where: { varietyId: id }, data: { unit: input.unit } });
+    const result = await tx.fruit.findUniqueOrThrow({
+      where: { id: fruitId },
+      include: { variety: true },
+    });
+    return fruit(result);
   }
-  async saveFruitEditor(input:FruitEditorInput) {
-    return this.inTransaction(async client=>{
-      const base=input.id
-        ? await this.updateFruitGroupInTransaction(client,input.id,input)
-        : await this.saveFruitInTransaction(client,null,{name:input.name,unit:input.unit,photo:input.photo,varietyName:input.name});
-      if (!input.id && input.isCommon===false) {
-        await client.query('UPDATE fruit_varieties SET is_common=false WHERE id=$1',[base.varietyId]);
+
+  async saveFruitEditor(input: FruitEditorInput) {
+    return this.inTransaction(async tx => {
+      const base = input.id
+        ? await this.updateFruitGroupInTransaction(tx, input.id, input)
+        : await this.saveFruitInTransaction(tx, null, {
+            name: input.name,
+            unit: input.unit,
+            photo: input.photo,
+            varietyName: input.name,
+          });
+
+      if (!input.id && input.isCommon === false) {
+        await tx.fruitVariety.update({
+          where: { id: base.varietyId },
+          data: { isCommon: false },
+        });
       }
+
       if (input.deletedVarietyIds?.length) {
-        if (input.deletedVarietyIds.includes(base.id)) throw new HttpError(400,'The regular fruit cannot be deleted.');
-        const deleted=await client.query(
-          'UPDATE fruits SET catalog_visible=false WHERE id=ANY($1::uuid[]) AND variety_id=$2 AND catalog_visible RETURNING id',
-          [input.deletedVarietyIds,base.varietyId]);
-        if (deleted.rowCount!==input.deletedVarietyIds.length) throw new HttpError(400,'Invalid variety for this fruit.');
-      }
-      const reserved=[base.varietyName,...base.varietyAliases].map(n=>n.trim().toLowerCase());
-      for (const variety of input.varieties) {
-        if (reserved.includes(variety.name.toLowerCase())) throw new HttpError(400,'Regular is already available.');
-        if (variety.id) {
-          const existing=await client.query('SELECT id FROM fruits WHERE id=$1 AND variety_id=$2 AND catalog_visible',[variety.id,base.varietyId]);
-          if (!existing.rowCount || variety.id===base.id) throw new HttpError(400,'Invalid variety for this fruit.');
-          await this.saveFruitInTransaction(client,variety.id,{name:variety.name,unit:input.unit});
-        } else {
-          await this.saveFruitInTransaction(client,null,{name:variety.name,unit:input.unit,varietyName:base.varietyName});
+        if (input.deletedVarietyIds.includes(base.id)) {
+          throw new HttpError(400, 'The regular fruit cannot be deleted.');
+        }
+        const deleted = await tx.fruit.updateMany({
+          where: {
+            id: { in: input.deletedVarietyIds },
+            varietyId: base.varietyId,
+            catalogVisible: true,
+          },
+          data: { catalogVisible: false },
+        });
+        if (deleted.count !== input.deletedVarietyIds.length) {
+          throw new HttpError(400, 'Invalid variety for this fruit.');
         }
       }
-      const result=await client.query(fruitSelect+' WHERE f.id=$1',[base.id]);
-      return fruit(result.rows[0]);
-    },'This fruit or variety already exists.');
-  }
-  async getShop() {
-    const r = await this.pool.query('SELECT * FROM shop WHERE id=1');
-    return shop(r.rows[0]);
-  }
-  async updateShop(s:Shop) {
-    const r = await this.pool.query('UPDATE shop SET name=$1,vendor=$2,address=$3,phone=$4,signature=$5 WHERE id=1 RETURNING *',
-      [s.name,s.vendor,s.address,s.phone,s.signature]);
-    return shop(r.rows[0]);
-  }
-  async existingBill(id:string, input:BillInput, client:Executor):Promise<Bill> {
-    const bill = await this.getBill(id, client);
-    const matches = bill.customer === input.customer && bill.items.length === input.items.length &&
-      bill.items.every((line, n) => {
-        const item = input.items[n];
-        return line.fruitId === item.fruitId.toLowerCase() && line.quantity === item.quantity &&
-          line.unit === item.unit && line.rate === item.rate;
+
+      const reserved = [base.varietyName, ...base.varietyAliases].map(n => n.trim().toLowerCase());
+      for (const variety of input.varieties) {
+        if (reserved.includes(variety.name.toLowerCase())) {
+          throw new HttpError(400, 'Regular is already available.');
+        }
+        if (variety.id) {
+          const existing = await tx.fruit.findFirst({
+            where: { id: variety.id, varietyId: base.varietyId, catalogVisible: true },
+            select: { id: true },
+          });
+          if (!existing || variety.id === base.id) {
+            throw new HttpError(400, 'Invalid variety for this fruit.');
+          }
+          await this.saveFruitInTransaction(tx, variety.id, { name: variety.name, unit: input.unit });
+        } else {
+          await this.saveFruitInTransaction(tx, null, {
+            name: variety.name,
+            unit: input.unit,
+            varietyName: base.varietyName,
+          });
+        }
+      }
+
+      const result = await tx.fruit.findUniqueOrThrow({
+        where: { id: base.id },
+        include: { variety: true },
       });
-    if (!matches) throw new HttpError(409, 'This submission ID was already used for a different bill.');
+      return fruit(result);
+    }, 'This fruit or variety already exists.');
+  }
+
+  async getShop(): Promise<Shop> {
+    const s = await this.prisma.shop.findUniqueOrThrow({ where: { id: 1 } });
+    return shop(s);
+  }
+
+  async updateShop(s: Shop): Promise<Shop> {
+    const updated = await this.prisma.shop.update({
+      where: { id: 1 },
+      data: {
+        name: s.name,
+        vendor: s.vendor,
+        address: s.address,
+        phone: s.phone,
+        signature: s.signature,
+      },
+    });
+    return shop(updated);
+  }
+
+  // --- Customer Master ---
+
+  async listCustomers({ q = '', limit = 50, offset = 0 }: { q?: string; limit?: number; offset?: number }) {
+    const where: Prisma.CustomerWhereInput = {
+      active: true,
+      ...(q
+        ? {
+            OR: [
+              { name: { contains: q, mode: 'insensitive' } },
+              { phone: { contains: q, mode: 'insensitive' } },
+              { address: { contains: q, mode: 'insensitive' } },
+              { primaryBillId: { contains: q, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+
+    const [rows, total] = await Promise.all([
+      this.prisma.customer.findMany({
+        where,
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        take: limit,
+        skip: offset,
+        include: {
+          bills: {
+            where: { isLatest: true },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { id: true, version: true, totalPaise: true, paidPaise: true },
+          },
+          _count: { select: { bills: true } },
+        },
+      }),
+      this.prisma.customer.count({ where }),
+    ]);
+
+    return {
+      items: rows.map(c => formatCustomerSummary(c, c.bills, c._count.bills)),
+      total,
+    };
+  }
+
+  async createCustomer(input: CustomerInput): Promise<CustomerSummary> {
+    const created = await this.prisma.customer.create({
+      data: { name: input.name, address: input.address, phone: input.phone },
+    });
+    return formatCustomerSummary(created, [], 0);
+  }
+
+  async getCustomer(id: string): Promise<CustomerDetail> {
+    const c = await this.prisma.customer.findFirst({
+      where: { id, active: true },
+      include: {
+        bills: {
+          orderBy: [{ createdAt: 'desc' }, { version: 'desc' }],
+          select: {
+            id: true,
+            baseBillId: true,
+            version: true,
+            isLatest: true,
+            businessDate: true,
+            createdAt: true,
+            archivedAt: true,
+            itemsTotalPaise: true,
+            previousBalancePaise: true,
+            totalPaise: true,
+            paidPaise: true,
+          },
+        },
+      },
+    });
+    if (!c) throw new HttpError(404, 'Customer not found.');
+
+    const latestRows = c.bills.filter(b => b.isLatest);
+    const latestRow = latestRows[0] ?? null;
+    const latestBill = latestRow ? await this.getBill(latestRow.id) : null;
+    const totalBilledPaise = c.bills.reduce((sum, b) => sum + b.itemsTotalPaise, 0n);
+    const totalPaidPaise = c.bills.reduce((sum, b) => sum + b.paidPaise, 0n);
+
+    // Group bills by baseBillId so multiple independent bill chains are clearly distinguished.
+    const chainMap = new Map<string, typeof c.bills>();
+    for (const b of c.bills) {
+      const key = b.baseBillId || b.id;
+      const list = chainMap.get(key) ?? [];
+      list.push(b);
+      chainMap.set(key, list);
+    }
+    const chains: CustomerBillChain[] = [];
+    for (const [baseBillId, rows] of chainMap) {
+      rows.sort((a, b) => b.version - a.version);
+      const latest = rows.find(r => r.isLatest) ?? rows[0];
+      const chainRem = latest.totalPaise - latest.paidPaise;
+      const chainBilled = rows.reduce((s, r) => s + r.itemsTotalPaise, 0n);
+      const chainPaid = rows.reduce((s, r) => s + r.paidPaise, 0n);
+      chains.push({
+        baseBillId,
+        latestBillId: latest.id,
+        latestVersion: latest.version,
+        latestDate: isoDate(latest.businessDate),
+        latestCreatedAt: latest.createdAt.toISOString(),
+        latestArchived: Boolean(latest.archivedAt),
+        itemsTotal: moneyString(Number(latest.itemsTotalPaise)),
+        previousBalance: moneyString(Number(latest.previousBalancePaise)),
+        total: moneyString(Number(latest.totalPaise)),
+        paid: moneyString(Number(latest.paidPaise)),
+        balanceDue: moneyString(Number(chainRem > 0n ? chainRem : 0n)),
+        totalBilled: moneyString(Number(chainBilled)),
+        totalPaid: moneyString(Number(chainPaid)),
+        paymentStatus: paymentStatus(latest.totalPaise, latest.paidPaise),
+        versionCount: rows.length,
+        versions: rows.map(billVersionSummary),
+      });
+    }
+    chains.sort((a, b) => b.latestCreatedAt.localeCompare(a.latestCreatedAt));
+
+    return {
+      ...formatCustomerSummary(c, latestRows, c.bills.length),
+      totalBilled: moneyString(Number(totalBilledPaise)),
+      totalPaid: moneyString(Number(totalPaidPaise)),
+      latestBillArchived: latestRows.some(b => Boolean(b.archivedAt)),
+      latestBill,
+      chains,
+      bills: c.bills.map(billVersionSummary),
+    };
+  }
+
+  async updateCustomer(id: string, input: CustomerInput): Promise<CustomerSummary> {
+    const existing = await this.prisma.customer.findFirst({
+      where: { id, active: true },
+      select: { id: true },
+    });
+    if (!existing) throw new HttpError(404, 'Customer not found.');
+    const updated = await this.prisma.customer.update({
+      where: { id },
+      data: { name: input.name, address: input.address, phone: input.phone },
+      include: {
+        bills: {
+          where: { isLatest: true },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { id: true, version: true, totalPaise: true, paidPaise: true },
+        },
+        _count: { select: { bills: true } },
+      },
+    });
+    return formatCustomerSummary(updated, updated.bills, updated._count.bills);
+  }
+
+  async deleteCustomer(id: string): Promise<{ deleted: true; id: string }> {
+    const existing = await this.prisma.customer.findFirst({
+      where: { id, active: true },
+      select: { id: true },
+    });
+    if (!existing) throw new HttpError(404, 'Customer not found.');
+    await this.prisma.customer.update({
+      where: { id },
+      data: { active: false },
+    });
+    return { deleted: true, id };
+  }
+
+  // --- Shared bill helpers ---
+
+  private async nextSequenceId(tx: Prisma.TransactionClient, date: string): Promise<string> {
+    const year = Number(date.slice(0, 4));
+    const counter = await tx.$queryRaw<{ last_number: number }[]>`
+      INSERT INTO bill_year_counters (year, last_number)
+      VALUES (${year}::integer, 1)
+      ON CONFLICT (year) DO UPDATE SET last_number = bill_year_counters.last_number + 1
+      WHERE bill_year_counters.last_number < 999999
+      RETURNING last_number
+    `;
+    if (!counter.length) {
+      throw new HttpError(409, 'The bill number limit for this year has been reached.');
+    }
+    return 'RS' + date.slice(2, 4) + String(counter[0].last_number).padStart(6, '0');
+  }
+
+  private async lockVisibleFruits(tx: Prisma.TransactionClient, fruitIds: string[]): Promise<Map<string, LockedFruitRow>> {
+    const fruits = await tx.$queryRaw<LockedFruitRow[]>`
+      SELECT f.id, f.name, c.name AS variety_name, c.aliases AS variety_aliases
+      FROM fruits f
+      JOIN fruit_varieties c ON c.id = f.variety_id
+      WHERE f.id = ANY(${fruitIds}::uuid[]) AND f.catalog_visible
+      FOR SHARE OF f
+    `;
+    const byId = new Map(fruits.map(f => [f.id, f]));
+    if (fruitIds.some(id => !byId.has(id.toLowerCase()))) {
+      throw new HttpError(400, 'A selected fruit no longer exists.');
+    }
+    return byId;
+  }
+
+  private async insertBillItems(
+    tx: Prisma.TransactionClient,
+    billId: string,
+    items: BillInput['items'],
+    byId: Map<string, LockedFruitRow>,
+  ) {
+    await tx.billItem.createMany({
+      data: items.map((i, position) => {
+        const selected = byId.get(i.fruitId.toLowerCase())!;
+        const regular = [selected.variety_name, ...selected.variety_aliases].some(
+          n => n.trim().toLowerCase() === selected.name.trim().toLowerCase(),
+        );
+        const invoiceName = regular ? selected.variety_name : selected.name;
+        return {
+          billId,
+          position,
+          fruitId: i.fruitId,
+          fruitName: invoiceName,
+          quantity: new Prisma.Decimal(i.quantity),
+          unit: i.unit,
+          ratePaise: BigInt(Math.round(Number(i.rate) * 100)),
+          amountPaise: BigInt(i.amountPaise),
+          varietyName: selected.variety_name,
+        };
+      }),
+    });
+  }
+
+  async existingBill(
+    id: string,
+    expected: { customer?: string; customerId?: string | null; items: BillInput['items'] },
+    db: DbClient = this.prisma,
+  ): Promise<Bill> {
+    const bill = await this.getBill(id, db);
+    const customerMatches =
+      expected.customerId != null
+        ? bill.customerId === expected.customerId
+        : bill.customerId === null && bill.customer === expected.customer;
+    const matches =
+      customerMatches &&
+      bill.items.length === expected.items.length &&
+      bill.items.every((line, n) => {
+        const item = expected.items[n];
+        return (
+          line.fruitId === item.fruitId.toLowerCase() &&
+          line.quantity === item.quantity &&
+          line.unit === item.unit &&
+          line.rate === item.rate
+        );
+      });
+    if (!matches) {
+      throw new HttpError(409, 'This submission ID was already used for a different bill.');
+    }
     return bill;
   }
-  async createBill(input:BillInput):Promise<Bill> {
-    const client = await this.pool.connect();
-    let inTransaction = false;
-    try {
-      await client.query('BEGIN');
-      inTransaction = true;
-      const old = await client.query('SELECT id FROM bills WHERE request_id=$1', [input.requestId]);
-      if (old.rowCount) {
-        await client.query('COMMIT'); inTransaction = false;
-        return await this.existingBill(old.rows[0].id, input, client);
+
+  // --- Direct (walk-in) bill creation — supports optional initial payment / mark as paid ---
+
+  async createBill(input: BillInput): Promise<Bill> {
+    const outcome = await this.prisma.$transaction(async tx => {
+      const old = await tx.bill.findUnique({
+        where: { requestId: input.requestId },
+        select: { id: true },
+      });
+      if (old) return { kind: 'existing' as const, id: old.id };
+
+      const byId = await this.lockVisibleFruits(tx, input.items.map(i => i.fruitId));
+      const s = await tx.shop.findUniqueOrThrow({ where: { id: 1 } });
+      const issuedAt = this.now();
+      const date = businessDate(issuedAt);
+      const id = await this.nextSequenceId(tx, date);
+      const shopSnapshot = JSON.stringify(shop(s));
+      const total = BigInt(input.totalPaise);
+      const initialPaid = input.markPaid ? input.totalPaise : (input.initialPaymentPaise ?? 0);
+      if (initialPaid > input.totalPaise) {
+        throw new HttpError(400, 'Initial payment exceeds bill total of ' + moneyString(input.totalPaise) + '.');
       }
-      const fruits = await client.query(fruitSelect + ' WHERE f.id = ANY($1::uuid[]) AND f.catalog_visible FOR SHARE OF f', [input.items.map(i => i.fruitId)]);
-      const byId = new Map(fruits.rows.map(f => [f.id, f]));
-      if (input.items.some(i => !byId.has(i.fruitId.toLowerCase()))) throw new HttpError(400, 'A selected fruit no longer exists.');
-      const s = await client.query('SELECT * FROM shop WHERE id=1');
-      const issuedAt=this.now(), date=businessDate(issuedAt), year=Number(date.slice(0,4));
-      const counter=await client.query(
-        `INSERT INTO bill_year_counters (year,last_number) VALUES ($1,1)
-         ON CONFLICT (year) DO UPDATE SET last_number=bill_year_counters.last_number+1
-         WHERE bill_year_counters.last_number<999999 RETURNING last_number`,[year]);
-      if (!counter.rowCount) throw new HttpError(409,'The bill number limit for this year has been reached.');
-      const id='RS'+date.slice(2,4)+String(counter.rows[0].last_number).padStart(6,'0');
-      const inserted = await client.query(
-        'INSERT INTO bills (id,customer,total_paise,shop_snapshot,business_date,request_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (request_id) DO NOTHING RETURNING id',
-        [id,input.customer,input.totalPaise,JSON.stringify(shop(s.rows[0])),date,input.requestId,issuedAt.toISOString()]);
-      if (!inserted.rowCount) {
-        const existing = await client.query('SELECT id FROM bills WHERE request_id=$1', [input.requestId]);
-        await client.query('ROLLBACK'); inTransaction = false;
-        return await this.existingBill(existing.rows[0].id, input, client);
+
+      const inserted = await tx.$queryRaw<{ id: string }[]>`
+        INSERT INTO bills (
+          id, customer, total_paise, items_total_paise, previous_balance_paise, paid_paise,
+          version, is_latest, shop_snapshot, business_date, request_id, created_at
+        )
+        VALUES (
+          ${id}, ${input.customer}, ${total}, ${total}, 0, ${BigInt(initialPaid)},
+          1, true, ${shopSnapshot}::jsonb, ${date}::date, ${input.requestId}::uuid, ${issuedAt.toISOString()}::timestamptz
+        )
+        ON CONFLICT (request_id) DO NOTHING
+        RETURNING id
+      `;
+      if (!inserted.length) {
+        const existing = await tx.bill.findUniqueOrThrow({
+          where: { requestId: input.requestId },
+          select: { id: true },
+        });
+        return { kind: 'existing' as const, id: existing.id };
       }
-      for (const [position, i] of input.items.entries()) {
-        const selected=byId.get(i.fruitId.toLowerCase());
-        const regular=[selected.variety_name,...selected.variety_aliases].some(n=>
-          n.trim().toLowerCase()===selected.name.trim().toLowerCase());
-        const invoiceName=regular?selected.variety_name:selected.name;
-        await client.query('INSERT INTO bill_items (bill_id,position,fruit_id,fruit_name,quantity,unit,rate_paise,amount_paise,variety_name) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-          [id,position,i.fruitId,invoiceName,i.quantity,i.unit,Math.round(Number(i.rate)*100),i.amountPaise,selected.variety_name]);
+
+      await this.insertBillItems(tx, id, input.items, byId);
+      if (initialPaid > 0) {
+        await tx.payment.create({
+          data: {
+            billId: id,
+            amountPaise: BigInt(initialPaid),
+            method: input.paymentMethod ?? 'cash',
+            note: input.paymentNote || (input.markPaid ? 'Paid at billing' : 'Initial payment'),
+            paidAt: issuedAt,
+          },
+        });
       }
-      await client.query('COMMIT'); inTransaction = false;
-      return await this.getBill(id, client);
-    } catch (e) {
-      if (inTransaction) await client.query('ROLLBACK');
-      throw e;
-    } finally { client.release(); }
+      const bill = await this.getBill(id, tx);
+      return { kind: 'created' as const, bill };
+    });
+
+    if (outcome.kind === 'existing') {
+      return this.existingBill(outcome.id, { customer: input.customer, customerId: null, items: input.items });
+    }
+    return outcome.bill;
   }
-  async getBill(id:string, executor:Executor = this.pool):Promise<Bill> {
-    const r = await executor.query('SELECT ' + billColumns + ' FROM bills WHERE id=$1', [id]);
-    if (!r.rowCount) throw new HttpError(404, 'Bill not found.');
-    const lines = await executor.query('SELECT * FROM bill_items WHERE bill_id=$1 ORDER BY position', [id]);
-    return { ...summary(r.rows[0]), shop: r.rows[0].shop_snapshot, items: lines.rows.map(i => ({
-      fruitId: i.fruit_id, name: i.fruit_name, ...(i.variety_name ? {varietyName:i.variety_name} : {}), quantity: String(Number(i.quantity)), unit: i.unit,
-      rate: moneyString(Number(i.rate_paise)), amount: moneyString(Number(i.amount_paise))
-    })) };
+
+  // --- Customer versioned bills (multiple independent bill chains per customer supported) ---
+
+  async createCustomerBill(customerId: string, input: CustomerBillInput): Promise<Bill> {
+    const outcome = await this.prisma.$transaction(async tx => {
+      const lockedCustomer = await tx.$queryRaw<
+        { id: string; name: string; address: string; phone: string; primary_bill_id: string | null }[]
+      >`
+        SELECT id, name, address, phone, primary_bill_id
+        FROM customers
+        WHERE id = ${customerId}::uuid AND active
+        FOR UPDATE
+      `;
+      if (!lockedCustomer.length) throw new HttpError(404, 'Customer not found.');
+      const cust = lockedCustomer[0];
+
+      const old = await tx.bill.findUnique({
+        where: { requestId: input.requestId },
+        select: { id: true },
+      });
+      if (old) return { kind: 'existing' as const, id: old.id };
+
+      let prev: LockedBillRow | null = null;
+      if (input.baseBillId) {
+        const rows = await tx.$queryRaw<LockedBillRow[]>`
+          SELECT id, customer_id, base_bill_id, version, is_latest, total_paise, paid_paise,
+                 items_total_paise, previous_balance_paise, archived_at
+          FROM bills
+          WHERE customer_id = ${customerId}::uuid AND base_bill_id = ${input.baseBillId} AND is_latest
+          LIMIT 1
+          FOR UPDATE
+        `;
+        if (!rows.length) {
+          throw new HttpError(404, 'Bill chain ' + input.baseBillId + ' was not found for this customer.');
+        }
+        prev = rows[0];
+      } else if (!input.startNewChain) {
+        const latestChains = await tx.$queryRaw<LockedBillRow[]>`
+          SELECT id, customer_id, base_bill_id, version, is_latest, total_paise, paid_paise,
+                 items_total_paise, previous_balance_paise, archived_at
+          FROM bills
+          WHERE customer_id = ${customerId}::uuid AND is_latest
+          ORDER BY created_at DESC, version DESC
+          FOR UPDATE
+        `;
+        if (latestChains.length === 1) {
+          prev = latestChains[0];
+        } else if (latestChains.length > 1) {
+          throw new HttpError(400, 'This customer has multiple bill IDs. Choose which bill ID to version or start a new separate bill.');
+        }
+      }
+
+      if (prev?.archived_at) {
+        const display = (prev.base_bill_id || prev.id) + ' #' + prev.version;
+        throw new HttpError(409, 'Restore bill ' + display + ' before creating a new version.');
+      }
+
+      const byId = await this.lockVisibleFruits(tx, input.items.map(i => i.fruitId));
+      const s = await tx.shop.findUniqueOrThrow({ where: { id: 1 } });
+      const issuedAt = this.now();
+      const date = businessDate(issuedAt);
+
+      let id: string;
+      let baseBillId: string;
+      let previousBillId: string | null = null;
+      let version = 1;
+      let previousBalancePaise = 0;
+      let carriedUnpaid: CarriedUnpaid | null = null;
+
+      if (!prev) {
+        baseBillId = await this.nextSequenceId(tx, date);
+        id = baseBillId;
+        if (!cust.primary_bill_id) {
+          await tx.customer.update({
+            where: { id: customerId },
+            data: { primaryBillId: baseBillId },
+          });
+        }
+      } else {
+        baseBillId = prev.base_bill_id || prev.id;
+        version = prev.version + 1;
+        id = `${baseBillId}-v${version}`;
+        previousBillId = prev.id;
+        const unpaidPaise = Number(prev.total_paise - prev.paid_paise);
+        if (unpaidPaise > 0) {
+          previousBalancePaise = unpaidPaise;
+          const prevFull = await tx.bill.findUniqueOrThrow({
+            where: { id: prev.id },
+            include: { items: { orderBy: { position: 'asc' } } },
+          });
+          const prevDate = isoDate(prevFull.businessDate);
+          carriedUnpaid = {
+            fromBillId: prevFull.id,
+            fromVersion: prevFull.version,
+            fromDate: prevDate,
+            billTotal: moneyString(Number(prevFull.totalPaise)),
+            ...(prevFull.previousBalancePaise > 0n
+              ? { previousCarried: moneyString(Number(prevFull.previousBalancePaise)) }
+              : {}),
+            paid: moneyString(Number(prevFull.paidPaise)),
+            unpaid: moneyString(unpaidPaise),
+            items: prevFull.items.map(item => ({
+              fruitId: item.fruitId,
+              name: item.fruitName,
+              ...(item.varietyName ? { varietyName: item.varietyName } : {}),
+              quantity: String(Number(item.quantity)),
+              unit: item.unit,
+              rate: moneyString(Number(item.ratePaise)),
+              amount: moneyString(Number(item.amountPaise)),
+              sourceBillId: prevFull.id,
+              sourceVersion: prevFull.version,
+              sourceDate: prevDate,
+            })),
+          };
+        }
+        await tx.bill.update({
+          where: { id: prev.id },
+          data: { isLatest: false },
+        });
+      }
+
+      const totalPaise = input.itemsTotalPaise + previousBalancePaise;
+      if (totalPaise > 9000000000000) {
+        throw new HttpError(400, 'Combined bill total including unpaid balance is too large.');
+      }
+      const initialPaid = input.markPaid ? totalPaise : (input.initialPaymentPaise ?? 0);
+      if (initialPaid > totalPaise) {
+        throw new HttpError(400, 'Initial payment exceeds bill total of ' + moneyString(totalPaise) + '.');
+      }
+
+      const customerSnapshot: CustomerSnapshot = {
+        name: cust.name,
+        address: cust.address,
+        phone: cust.phone,
+      };
+      const shopSnapshotJson = JSON.stringify(shop(s));
+      const customerSnapshotJson = JSON.stringify(customerSnapshot);
+      const carriedJson = carriedUnpaid ? JSON.stringify(carriedUnpaid) : null;
+
+      const inserted = await tx.$queryRaw<{ id: string }[]>`
+        INSERT INTO bills (
+          id, customer, customer_id, customer_snapshot, base_bill_id, previous_bill_id,
+          version, is_latest, items_total_paise, previous_balance_paise, total_paise, paid_paise,
+          carried_unpaid, shop_snapshot, business_date, request_id, created_at
+        )
+        VALUES (
+          ${id}, ${cust.name}, ${customerId}::uuid, ${customerSnapshotJson}::jsonb, ${baseBillId}, ${previousBillId},
+          ${version}, true, ${BigInt(input.itemsTotalPaise)}, ${BigInt(previousBalancePaise)}, ${BigInt(totalPaise)}, ${BigInt(initialPaid)},
+          ${carriedJson}::jsonb, ${shopSnapshotJson}::jsonb, ${date}::date, ${input.requestId}::uuid, ${issuedAt.toISOString()}::timestamptz
+        )
+        ON CONFLICT (request_id) DO NOTHING
+        RETURNING id
+      `;
+      if (!inserted.length) {
+        const existing = await tx.bill.findUniqueOrThrow({
+          where: { requestId: input.requestId },
+          select: { id: true },
+        });
+        return { kind: 'existing' as const, id: existing.id };
+      }
+
+      await this.insertBillItems(tx, id, input.items, byId);
+      if (initialPaid > 0) {
+        await tx.payment.create({
+          data: {
+            billId: id,
+            amountPaise: BigInt(initialPaid),
+            method: input.paymentMethod ?? 'cash',
+            note: input.paymentNote || (input.markPaid ? 'Paid at billing' : 'Initial payment'),
+            paidAt: issuedAt,
+          },
+        });
+      }
+      const bill = await this.getBill(id, tx);
+      return { kind: 'created' as const, bill };
+    });
+
+    if (outcome.kind === 'existing') {
+      return this.existingBill(outcome.id, { customerId, items: input.items });
+    }
+    return outcome.bill;
   }
-  async setBillArchived(id:string, archived:boolean):Promise<Bill> {
-    const result=await this.pool.query(
-      'UPDATE bills SET archived_at=CASE WHEN $2::boolean THEN COALESCE(archived_at,$3::timestamptz) ELSE NULL END WHERE id=$1 RETURNING id',
-      [id,archived,this.now().toISOString()]);
-    if (!result.rowCount) throw new HttpError(404,'Bill not found.');
-    return this.getBill(id);
+
+  async associateBillToCustomer(customerId: string, billId: string): Promise<Bill> {
+    return this.prisma.$transaction(async tx => {
+      const lockedCustomer = await tx.$queryRaw<
+        { id: string; name: string; address: string; phone: string; primary_bill_id: string | null }[]
+      >`
+        SELECT id, name, address, phone, primary_bill_id
+        FROM customers
+        WHERE id = ${customerId}::uuid AND active
+        FOR UPDATE
+      `;
+      if (!lockedCustomer.length) throw new HttpError(404, 'Customer not found.');
+      const cust = lockedCustomer[0];
+
+      const lockedBill = await tx.$queryRaw<LockedBillRow[]>`
+        SELECT id, customer_id, base_bill_id, version, is_latest, total_paise, paid_paise,
+               items_total_paise, previous_balance_paise, archived_at
+        FROM bills
+        WHERE id = ${billId}
+        FOR UPDATE
+      `;
+      if (!lockedBill.length) throw new HttpError(404, 'Bill not found.');
+      const bill = lockedBill[0];
+
+      if (bill.customer_id === customerId) return this.getBill(billId, tx);
+      if (bill.customer_id) {
+        throw new HttpError(409, 'This bill is already associated with another customer.');
+      }
+      if (!bill.is_latest || bill.base_bill_id) {
+        throw new HttpError(409, 'Only an unassigned direct bill can be associated.');
+      }
+      if (bill.archived_at) {
+        throw new HttpError(409, 'Restore this bill before associating it to a customer.');
+      }
+
+      const customerSnapshot: CustomerSnapshot = {
+        name: cust.name,
+        address: cust.address,
+        phone: cust.phone,
+      };
+      if (!cust.primary_bill_id) {
+        await tx.customer.update({
+          where: { id: customerId },
+          data: { primaryBillId: bill.id },
+        });
+      }
+      await tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          customerId,
+          customerSnapshot,
+          baseBillId: bill.id,
+          version: 1,
+          isLatest: true,
+        },
+      });
+      return this.getBill(bill.id, tx);
+    });
   }
-  async listBills({ q, from, to, status='all', minPaise, maxPaise, sort='newest', limit, offset }:BillQuery) {
-    const where = "($1 = '' OR strpos(lower(id),lower($1)) > 0 OR strpos(lower(customer),lower($1)) > 0) AND ($2::date IS NULL OR business_date >= $2::date) AND ($3::date IS NULL OR business_date <= $3::date) AND ($4::text='all' OR ($4='active' AND archived_at IS NULL) OR ($4='archived' AND archived_at IS NOT NULL)) AND ($5::bigint IS NULL OR total_paise >= $5::bigint) AND ($6::bigint IS NULL OR total_paise <= $6::bigint)";
-    const orders = {newest:'created_at DESC, id DESC',oldest:'created_at ASC, id ASC',
-      highest:'total_paise DESC, created_at DESC, id DESC',lowest:'total_paise ASC, created_at DESC, id DESC'};
-    const args = [q,from || null,to || null,status,minPaise ?? null,maxPaise ?? null];
-    const [rows, count] = await Promise.all([
-      this.pool.query('SELECT ' + billColumns + ' FROM bills WHERE ' + where + ' ORDER BY '+orders[sort]+' LIMIT $7 OFFSET $8', [...args,limit,offset]),
-      this.pool.query('SELECT count(*) AS n FROM bills WHERE ' + where, args)
+
+  // --- Payments ---
+
+  async recordPayment(billId: string, input: PaymentInput): Promise<Bill> {
+    return this.prisma.$transaction(async tx => {
+      const lockedBill = await tx.$queryRaw<LockedBillRow[]>`
+        SELECT id, customer_id, base_bill_id, version, is_latest, total_paise, paid_paise,
+               items_total_paise, previous_balance_paise, archived_at
+        FROM bills
+        WHERE id = ${billId}
+        FOR UPDATE
+      `;
+      if (!lockedBill.length) throw new HttpError(404, 'Bill not found.');
+      const bill = lockedBill[0];
+
+      if (input.requestId) {
+        const existingPayment = await tx.payment.findUnique({
+          where: { requestId: input.requestId },
+        });
+        if (existingPayment) {
+          if (
+            existingPayment.billId !== billId ||
+            existingPayment.amountPaise !== BigInt(input.amountPaise)
+          ) {
+            throw new HttpError(409, 'This payment request ID was already used for a different payment.');
+          }
+          return this.getBill(billId, tx);
+        }
+      }
+
+      if (!bill.is_latest) {
+        throw new HttpError(409, 'This bill has been superseded. Record payments on the latest version.');
+      }
+      if (bill.archived_at) {
+        throw new HttpError(409, 'Restore this bill before recording a payment.');
+      }
+      const remaining = bill.total_paise - bill.paid_paise;
+      if (remaining <= 0n) {
+        throw new HttpError(409, 'This bill is already fully paid.');
+      }
+      if (BigInt(input.amountPaise) > remaining) {
+        throw new HttpError(
+          400,
+          'Payment exceeds remaining balance of ' + moneyString(Number(remaining)) + '.',
+        );
+      }
+
+      await tx.payment.create({
+        data: {
+          billId,
+          amountPaise: BigInt(input.amountPaise),
+          method: input.method,
+          note: input.note,
+          paidAt: this.now(),
+          ...(input.requestId ? { requestId: input.requestId } : {}),
+        },
+      });
+      await tx.bill.update({
+        where: { id: billId },
+        data: { paidPaise: bill.paid_paise + BigInt(input.amountPaise) },
+      });
+      return this.getBill(billId, tx);
+    });
+  }
+
+  async deletePayment(billId: string, paymentId: string): Promise<Bill> {
+    return this.prisma.$transaction(async tx => {
+      const lockedBill = await tx.$queryRaw<LockedBillRow[]>`
+        SELECT id, customer_id, base_bill_id, version, is_latest, total_paise, paid_paise,
+               items_total_paise, previous_balance_paise, archived_at
+        FROM bills
+        WHERE id = ${billId}
+        FOR UPDATE
+      `;
+      if (!lockedBill.length) throw new HttpError(404, 'Bill not found.');
+      const bill = lockedBill[0];
+      if (!bill.is_latest) {
+        throw new HttpError(409, 'This bill has been superseded. Older version payments cannot be changed.');
+      }
+      if (bill.archived_at) {
+        throw new HttpError(409, 'Restore this bill before editing payments.');
+      }
+      const payment = await tx.payment.findFirst({
+        where: { id: paymentId, billId },
+      });
+      if (!payment) throw new HttpError(404, 'Payment not found.');
+
+      await tx.payment.delete({ where: { id: paymentId } });
+      const nextPaid = bill.paid_paise - payment.amountPaise;
+      await tx.bill.update({
+        where: { id: billId },
+        data: { paidPaise: nextPaid > 0n ? nextPaid : 0n },
+      });
+      return this.getBill(billId, tx);
+    });
+  }
+
+  async listPayments({
+    q = '',
+    customerId,
+    method = 'all',
+    from,
+    to,
+    limit,
+    offset,
+  }: PaymentQuery): Promise<{ items: PaymentRecord[]; total: number; totalAmount: string }> {
+    const where: Prisma.PaymentWhereInput = {
+      ...(method !== 'all' ? { method } : {}),
+      ...(from || to
+        ? {
+            paidAt: {
+              ...(from ? { gte: new Date(from + 'T00:00:00+05:30') } : {}),
+              ...(to ? { lte: new Date(to + 'T23:59:59.999+05:30') } : {}),
+            },
+          }
+        : {}),
+      ...(customerId ? { bill: { customerId } } : {}),
+      ...(q
+        ? {
+            OR: [
+              { note: { contains: q, mode: 'insensitive' } },
+              { billId: { contains: q, mode: 'insensitive' } },
+              { bill: { customer: { contains: q, mode: 'insensitive' } } },
+              { bill: { baseBillId: { contains: q, mode: 'insensitive' } } },
+            ],
+          }
+        : {}),
+    };
+
+    const [rows, total, sum] = await Promise.all([
+      this.prisma.payment.findMany({
+        where,
+        orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+        skip: offset,
+        include: {
+          bill: {
+            select: {
+              id: true,
+              baseBillId: true,
+              version: true,
+              isLatest: true,
+              customerId: true,
+              customer: true,
+              totalPaise: true,
+              paidPaise: true,
+            },
+          },
+        },
+      }),
+      this.prisma.payment.count({ where }),
+      this.prisma.payment.aggregate({
+        where,
+        _sum: { amountPaise: true },
+      }),
     ]);
-    return { items: rows.rows.map(summary), total: Number(count.rows[0].n) };
+
+    return {
+      items: rows.map(p => {
+        const balance = p.bill.totalPaise - p.bill.paidPaise;
+        return {
+          ...formatPayment(p),
+          billId: p.bill.id,
+          baseBillId: p.bill.baseBillId,
+          version: p.bill.version,
+          isLatest: p.bill.isLatest,
+          customerId: p.bill.customerId,
+          customer: p.bill.customer,
+          billTotal: moneyString(Number(p.bill.totalPaise)),
+          billBalance: moneyString(Number(balance > 0n ? balance : 0n)),
+          paymentStatus: paymentStatus(p.bill.totalPaise, p.bill.paidPaise),
+        };
+      }),
+      total,
+      totalAmount: moneyString(Number(sum._sum.amountPaise ?? 0n)),
+    };
   }
-  async sales(from:string, to:string, includeArchived=false) {
-    const args = [from,to,includeArchived];
-    const filter='b.business_date BETWEEN $1::date AND $2::date AND ($3::boolean OR b.archived_at IS NULL)';
-    const client=await this.pool.connect();
-    let transaction=false;
-    try {
-      // Keep every part of the report on the same snapshot as new bills arrive.
-      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY'); transaction=true;
-      const totals=await client.query('SELECT count(*) AS bills, COALESCE(sum(b.total_paise),0) AS total, count(DISTINCT lower(btrim(b.customer))) AS customers FROM bills b WHERE '+filter, args);
-      const daily=await client.query("SELECT to_char(b.business_date,'YYYY-MM-DD') AS date, count(*) AS bills, sum(b.total_paise) AS total FROM bills b WHERE "+filter+' GROUP BY b.business_date ORDER BY b.business_date', args);
-      const fruitRows=await client.query('SELECT i.fruit_name AS name, i.variety_name, i.unit, sum(i.quantity) AS quantity, sum(i.amount_paise) AS total FROM bill_items i JOIN bills b ON b.id=i.bill_id WHERE '+filter+' GROUP BY i.fruit_name,i.variety_name,i.unit ORDER BY sum(i.amount_paise) DESC', args);
-      const customers=await client.query('SELECT min(btrim(b.customer)) AS name, sum(b.total_paise) AS total FROM bills b WHERE '+filter+' GROUP BY lower(btrim(b.customer)) ORDER BY sum(b.total_paise) DESC, min(btrim(b.customer)) LIMIT 10', args);
-      await client.query('COMMIT'); transaction=false;
-      const t=totals.rows[0];
-      return { from,to,includeArchived, total: moneyString(Number(t.total)), bills: Number(t.bills), customers: Number(t.customers),
-        daily: daily.rows.map(r => ({ date:r.date,bills:Number(r.bills),total:moneyString(Number(r.total)) })),
-        fruits: fruitRows.rows.map(r => ({ name:r.name,varietyName:r.variety_name || '',unit:r.unit,quantity:String(Number(r.quantity)),total:moneyString(Number(r.total)) })),
-        customersList: customers.rows.map(r => ({ name:r.name,total:moneyString(Number(r.total)) })) };
-    } catch(e) {
-      if (transaction) await client.query('ROLLBACK');
-      throw e;
-    } finally { client.release(); }
+
+  // --- Bill reading, archiving, listing & sales ---
+
+  async getBill(id: string, db: DbClient = this.prisma): Promise<Bill> {
+    const b = await db.bill.findUnique({
+      where: { id },
+      include: {
+        items: { orderBy: { position: 'asc' } },
+        payments: { orderBy: [{ paidAt: 'desc' }, { id: 'desc' }] },
+      },
+    });
+    if (!b) throw new HttpError(404, 'Bill not found.');
+
+    const versions = b.baseBillId
+      ? await db.bill.findMany({
+          where: { baseBillId: b.baseBillId },
+          orderBy: { version: 'desc' },
+          select: {
+            id: true,
+            baseBillId: true,
+            version: true,
+            isLatest: true,
+            businessDate: true,
+            createdAt: true,
+            archivedAt: true,
+            itemsTotalPaise: true,
+            previousBalancePaise: true,
+            totalPaise: true,
+            paidPaise: true,
+          },
+        })
+      : [];
+
+    return {
+      ...summary(b),
+      shop: b.shopSnapshot as Shop,
+      customerSnapshot: (b.customerSnapshot as CustomerSnapshot | null) ?? null,
+      carriedUnpaid: (b.carriedUnpaid as CarriedUnpaid | null) ?? null,
+      items: b.items.map(i => ({
+        fruitId: i.fruitId,
+        name: i.fruitName,
+        ...(i.varietyName ? { varietyName: i.varietyName } : {}),
+        quantity: String(Number(i.quantity)),
+        unit: i.unit,
+        rate: moneyString(Number(i.ratePaise)),
+        amount: moneyString(Number(i.amountPaise)),
+      })),
+      payments: formatPaymentsWithRunningTotals(b.payments, b.totalPaise),
+      versions: versions.map(billVersionSummary),
+    };
+  }
+
+  async setBillArchived(id: string, archived: boolean): Promise<Bill> {
+    return this.prisma.$transaction(async tx => {
+      const existing = await tx.bill.findUnique({
+        where: { id },
+        select: { id: true, archivedAt: true, isLatest: true },
+      });
+      if (!existing) throw new HttpError(404, 'Bill not found.');
+      if (!existing.isLatest) {
+        throw new HttpError(409, 'Only the latest version of a customer bill can be archived.');
+      }
+      const nextArchivedAt = archived ? (existing.archivedAt ?? this.now()) : null;
+      if (nextArchivedAt?.getTime() !== existing.archivedAt?.getTime()) {
+        await tx.bill.update({
+          where: { id },
+          data: { archivedAt: nextArchivedAt },
+        });
+      }
+      return this.getBill(id, tx);
+    });
+  }
+
+  async listBills({
+    q,
+    from,
+    to,
+    status = 'all',
+    minPaise,
+    maxPaise,
+    sort = 'newest',
+    latestOnly = true,
+    limit,
+    offset,
+  }: BillQuery) {
+    const where: Prisma.BillWhereInput = {
+      ...(latestOnly ? { isLatest: true } : {}),
+      ...(q
+        ? {
+            OR: [
+              { id: { contains: q, mode: 'insensitive' } },
+              { baseBillId: { contains: q, mode: 'insensitive' } },
+              { customer: { contains: q, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+      ...(from || to
+        ? {
+            businessDate: {
+              ...(from ? { gte: parseDate(from) } : {}),
+              ...(to ? { lte: parseDate(to) } : {}),
+            },
+          }
+        : {}),
+      ...(status === 'active' ? { archivedAt: null } : {}),
+      ...(status === 'archived' ? { archivedAt: { not: null } } : {}),
+      ...(minPaise !== undefined || maxPaise !== undefined
+        ? {
+            totalPaise: {
+              ...(minPaise !== undefined ? { gte: BigInt(minPaise) } : {}),
+              ...(maxPaise !== undefined ? { lte: BigInt(maxPaise) } : {}),
+            },
+          }
+        : {}),
+    };
+
+    const orderBy: Record<typeof sort, Prisma.BillOrderByWithRelationInput[]> = {
+      newest: [{ createdAt: 'desc' }, { id: 'desc' }],
+      oldest: [{ createdAt: 'asc' }, { id: 'asc' }],
+      highest: [{ totalPaise: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+      lowest: [{ totalPaise: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
+    };
+
+    const [rows, total] = await Promise.all([
+      this.prisma.bill.findMany({
+        where,
+        orderBy: orderBy[sort],
+        take: limit,
+        skip: offset,
+      }),
+      this.prisma.bill.count({ where }),
+    ]);
+    return { items: rows.map(summary), total };
+  }
+
+  async sales(from: string, to: string, includeArchived = false) {
+    // Sales always sum items_total_paise so carried-forward unpaid balances are never double-counted.
+    return this.prisma.$transaction(
+      async tx => {
+        const totals = await tx.$queryRaw<{ bills: bigint; total: bigint; customers: bigint }[]>`
+          SELECT count(*) AS bills, COALESCE(sum(b.items_total_paise), 0) AS total, count(DISTINCT lower(btrim(b.customer))) AS customers
+          FROM bills b
+          WHERE b.business_date BETWEEN ${from}::date AND ${to}::date
+            AND (${includeArchived}::boolean OR b.archived_at IS NULL)
+        `;
+        const daily = await tx.$queryRaw<{ date: string; bills: bigint; total: bigint }[]>`
+          SELECT to_char(b.business_date, 'YYYY-MM-DD') AS date, count(*) AS bills, sum(b.items_total_paise) AS total
+          FROM bills b
+          WHERE b.business_date BETWEEN ${from}::date AND ${to}::date
+            AND (${includeArchived}::boolean OR b.archived_at IS NULL)
+          GROUP BY b.business_date
+          ORDER BY b.business_date
+        `;
+        const fruitRows = await tx.$queryRaw<
+          { name: string; variety_name: string | null; unit: string; quantity: string; total: bigint }[]
+        >`
+          SELECT i.fruit_name AS name, i.variety_name, i.unit, sum(i.quantity) AS quantity, sum(i.amount_paise) AS total
+          FROM bill_items i
+          JOIN bills b ON b.id = i.bill_id
+          WHERE b.business_date BETWEEN ${from}::date AND ${to}::date
+            AND (${includeArchived}::boolean OR b.archived_at IS NULL)
+          GROUP BY i.fruit_name, i.variety_name, i.unit
+          ORDER BY sum(i.amount_paise) DESC
+        `;
+        const customers = await tx.$queryRaw<{ name: string; total: bigint }[]>`
+          SELECT min(btrim(b.customer)) AS name, sum(b.items_total_paise) AS total
+          FROM bills b
+          WHERE b.business_date BETWEEN ${from}::date AND ${to}::date
+            AND (${includeArchived}::boolean OR b.archived_at IS NULL)
+          GROUP BY lower(btrim(b.customer))
+          ORDER BY sum(b.items_total_paise) DESC, min(btrim(b.customer))
+          LIMIT 10
+        `;
+        const t = totals[0];
+        return {
+          from,
+          to,
+          includeArchived,
+          total: moneyString(Number(t.total)),
+          bills: Number(t.bills),
+          customers: Number(t.customers),
+          daily: daily.map(r => ({
+            date: r.date,
+            bills: Number(r.bills),
+            total: moneyString(Number(r.total)),
+          })),
+          fruits: fruitRows.map(r => ({
+            name: r.name,
+            varietyName: r.variety_name || '',
+            unit: r.unit,
+            quantity: String(Number(r.quantity)),
+            total: moneyString(Number(r.total)),
+          })),
+          customersList: customers.map(r => ({
+            name: r.name,
+            total: moneyString(Number(r.total)),
+          })),
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 }

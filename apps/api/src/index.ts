@@ -1,5 +1,7 @@
-import { createPool } from './db.ts';
+import { createDatabase } from './db.ts';
 import { BillingRepository } from './repository.ts';
 import { createApp } from './app.ts';
 
-export default createApp(new BillingRepository(createPool()));
+const { prisma } = createDatabase();
+
+export default createApp(new BillingRepository(prisma));

@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { calculateLine, formatMoney, UNITS } from '@fruit/billing';
-import { Bill, Fruit, write } from './types';
+import { calculateLine, formatMoney, PAYMENT_METHODS, UNITS } from '@fruit/billing';
+import { Bill, Fruit, PaymentMethod, write } from './types';
 import Icon from './Icon';
 import FruitBrowser from './FruitBrowser';
 import BillVarietySelect from './BillVarietySelect';
@@ -28,10 +28,27 @@ function setStepUrl(step: Step, replace: boolean) {
   else window.history.pushState({ ...window.history.state, billDetailsEntry:true },'',url);
 }
 
-export default function BillEditor({ fruits, onSaved }: {
-  fruits:Fruit[]; onSaved:(b:Bill)=>void;
+export type CustomerBillContext = {
+  id: string;
+  name: string;
+  baseBillId?: string;
+  startNewChain?: boolean;
+  latestVersion: number;
+  carryForward: string;
+  carryForwardPaise: number;
+};
+
+export default function BillEditor({ fruits, onSaved, customerContext }: {
+  fruits:Fruit[]; onSaved:(b:Bill)=>void; customerContext?:CustomerBillContext;
 }) {
-  const [customer,setCustomer]=useState('');
+  const activeDraftKey = customerContext
+    ? 'fruit-billing-draft-customer-' + customerContext.id + '-' + (customerContext.baseBillId || 'new')
+    : draftKey;
+  const [customer,setCustomer]=useState(customerContext?.name || '');
+  const [payMode,setPayMode]=useState<'unpaid'|'paid'|'partial'>('unpaid');
+  const [payAmount,setPayAmount]=useState('');
+  const [payMethod,setPayMethod]=useState<PaymentMethod>('cash');
+  const [payNote,setPayNote]=useState('');
   const [query,setQuery]=useState('');
   const [lines,setLines]=useState<Line[]>([]);
   const [entering,setEntering]=useState('');
@@ -50,7 +67,7 @@ export default function BillEditor({ fruits, onSaved }: {
   useEffect(()=>{
     let savedLines:Line[]=[];
     try {
-      const saved=JSON.parse(sessionStorage.getItem(draftKey) || 'null');
+      const saved=JSON.parse(sessionStorage.getItem(activeDraftKey) || 'null');
       if (saved && Array.isArray(saved.lines)) {
         savedLines=saved.lines.flatMap((l:Partial<Line>)=>{
           const f=fruits.find(f=>f.id===l.fruitId);
@@ -59,7 +76,7 @@ export default function BillEditor({ fruits, onSaved }: {
             unit:l.unit && UNITS.includes(l.unit)?l.unit:f.unit}];
         });
         setLines(savedLines);
-        if (typeof saved.customer==='string') setCustomer(saved.customer);
+        if (!customerContext && typeof saved.customer==='string') setCustomer(saved.customer);
         if (typeof saved.query==='string') setQuery(saved.query);
         if (typeof saved.submission==='string') submission.current=saved.submission;
       }
@@ -73,8 +90,8 @@ export default function BillEditor({ fruits, onSaved }: {
   },[]);
   useEffect(()=>{
     if (!hydrated || finished.current) return;
-    try { sessionStorage.setItem(draftKey,JSON.stringify({customer,query,lines,submission:submission.current})); } catch { /* Optional storage. */ }
-  },[customer,query,lines,hydrated]);
+    try { sessionStorage.setItem(activeDraftKey,JSON.stringify({customer,query,lines,submission:submission.current})); } catch { /* Optional storage. */ }
+  },[customer,query,lines,hydrated,activeDraftKey]);
   useEffect(()=>{
     function onPop() {
       const target=stepFromUrl();
@@ -108,6 +125,8 @@ export default function BillEditor({ fruits, onSaved }: {
   const selected=new Set(lines.map(l=>l.groupId));
   const amounts=lines.map(l=>{ try { return calculateLine(l.quantity,l.rate); } catch { return null; } });
   const total=amounts.reduce((n,a)=>n+(a?.amountPaise || 0),0)/100;
+  const carryPaise=customerContext?.carryForwardPaise || 0;
+  const grandTotal=total + carryPaise/100;
   function change() { submission.current=''; setError(''); }
   function focus(id:string) {
     const el=form.current?.querySelector<HTMLElement>('[id="' + id + '"]');
@@ -161,12 +180,32 @@ export default function BillEditor({ fruits, onSaved }: {
     try {
       if (!submission.current) {
         submission.current=requestId();
-        try { sessionStorage.setItem(draftKey,JSON.stringify({customer,query,lines,submission:submission.current})); } catch { /* Optional storage. */ }
+        try { sessionStorage.setItem(activeDraftKey,JSON.stringify({customer,query,lines,submission:submission.current})); } catch { /* Optional storage. */ }
       }
       const items=lines.map(({fruitId,quantity,rate,unit})=>({fruitId,quantity,rate,unit}));
-      const bill=await write<Bill>('/bills','POST',{customer,items,requestId:submission.current});
+      const paymentPayload = payMode==='paid'
+        ? {paymentStatus:'paid',paymentMethod:payMethod,paymentNote:payNote.trim()}
+        : payMode==='partial'
+          ? {paymentStatus:'partial',initialPayment:payAmount.trim(),paymentMethod:payMethod,paymentNote:payNote.trim()}
+          : {paymentStatus:'unpaid'};
+      if (payMode==='partial' && (!payAmount.trim() || !Number.isFinite(Number(payAmount)) || Number(payAmount)<=0)) {
+        setError('Enter a valid partial payment amount greater than zero.');
+        setBusy(false); return;
+      }
+      if (payMode==='partial' && Number(payAmount)>grandTotal) {
+        setError('Partial payment cannot exceed the bill total.');
+        setBusy(false); return;
+      }
+      const bill=customerContext
+        ? await write<Bill>('/customers/'+encodeURIComponent(customerContext.id)+'/bills','POST',{
+            items,requestId:submission.current,
+            ...(customerContext.baseBillId ? {baseBillId:customerContext.baseBillId} : {}),
+            ...(customerContext.startNewChain ? {startNewChain:true} : {}),
+            ...paymentPayload,
+          })
+        : await write<Bill>('/bills','POST',{customer,items,requestId:submission.current,...paymentPayload});
       finished.current=true;
-      try { sessionStorage.removeItem(draftKey); } catch { /* Optional storage. */ }
+      try { sessionStorage.removeItem(activeDraftKey); } catch { /* Optional storage. */ }
       onSaved(bill);
     } catch (err) { setError((err as Error).message + ' You can retry saving.'); }
     finally { setBusy(false); }
@@ -179,12 +218,38 @@ export default function BillEditor({ fruits, onSaved }: {
       else if (el.dataset.next) { e.preventDefault(); focus(el.dataset.next); }
     }}>
     {step==='fruits'?<>
-      <div className="bill-step-heading"><small>Step 1 of 2</small><h1>Choose fruits</h1></div>
-      <div className="card stack">
-        <label>Customer name<input id="customer" data-next="fruit-search" enterKeyHint="next" value={customer} maxLength={150}
-          placeholder="Enter name" onChange={e=>{change();setCustomer(e.target.value);}}/></label>
-        <button type="button" className="secondary" onClick={()=>{change();setCustomer('Walk-in');focus('fruit-search');}}>Walk-in customer</button>
-      </div>
+      <div className="bill-step-heading"><small>Step 1 of 2{customerContext?(customerContext.baseBillId?' · '+customerContext.baseBillId+' #'+(customerContext.latestVersion+1):' · New bill ID'):''}</small><h1>Choose fruits</h1></div>
+      {customerContext ? (
+        <div className="card stack">
+          <div className="between">
+            <b>{customerContext.name}</b>
+            <span className="badge">
+              {customerContext.baseBillId
+                ? customerContext.baseBillId + ' #' + (customerContext.latestVersion + 1)
+                : 'New RS bill ID (#1)'}
+            </span>
+          </div>
+          {customerContext.baseBillId && carryPaise > 0 ? (
+            <div className="carry-box">
+              <small>Previous unpaid balance to append</small>
+              <b>{formatMoney(customerContext.carryForward)}</b>
+              <small>Carried forward automatically from {customerContext.baseBillId} #{customerContext.latestVersion}.</small>
+            </div>
+          ) : (
+            <small>
+              {customerContext.baseBillId
+                ? 'Previous version of '+customerContext.baseBillId+' is fully settled.'
+                : 'Starts a new independent bill ID for this customer (no carry-forward).'}
+            </small>
+          )}
+        </div>
+      ) : (
+        <div className="card stack">
+          <label>Customer name<input id="customer" data-next="fruit-search" enterKeyHint="next" value={customer} maxLength={150}
+            placeholder="Enter name" onChange={e=>{change();setCustomer(e.target.value);}}/></label>
+          <button type="button" className="secondary" onClick={()=>{change();setCustomer('Walk-in');focus('fruit-search');}}>Walk-in customer</button>
+        </div>
+      )}
       <FruitBrowser fruits={fruits} query={query} onQuery={setQuery} onChoose={toggle} selected={selected} scrollPosition={scrollPosition}
         onSearchEnter={visible=>{
           const first=visible.find(g=>!selected.has(g.id));
@@ -238,12 +303,44 @@ export default function BillEditor({ fruits, onSaved }: {
         })}
         {!lines.length && <p className="card muted">Go back to select fruits.</p>}
       </div>
+      {carryPaise > 0 && (
+        <div className="card carry-box">
+          <div className="between"><small>New items subtotal</small><b>{formatMoney(total)}</b></div>
+          <div className="between"><small>Previous unpaid ({customerContext?.baseBillId} #{customerContext?.latestVersion})</small><b>{formatMoney(customerContext?.carryForward || 0)}</b></div>
+        </div>
+      )}
+      <div className="card stack">
+        <small>Payment status</small>
+        <div className="segments">
+          {([['unpaid','Unpaid'],['partial','Partial'],['paid','Paid']] as const).map(([v,label])=>
+            <button key={v} type="button" className={payMode===v?'selected':''} aria-pressed={payMode===v}
+              onClick={()=>{setPayMode(v); setError('');}}>{label}</button>
+          )}
+        </div>
+        {payMode==='partial' && (
+          <label>Amount received now (₹)
+            <input type="text" inputMode="decimal" placeholder="0.00" value={payAmount}
+              onChange={e=>{setPayAmount(e.target.value); setError('');}}/>
+          </label>
+        )}
+        {payMode!=='unpaid' && (
+          <>
+            <SelectField label="Payment method" value={payMethod}
+              options={PAYMENT_METHODS.map(m=>({value:m,label:m.toUpperCase()}))}
+              onChange={v=>setPayMethod(v as PaymentMethod)}/>
+            <label>Payment note (optional)
+              <input maxLength={250} placeholder={payMode==='paid'?'Paid at billing':'Advance paid'}
+                value={payNote} onChange={e=>setPayNote(e.target.value)}/>
+            </label>
+          </>
+        )}
+      </div>
       {error && <p role="alert" className="error">{error}</p>}
       <div className="checkout details-checkout">
-        <div><small>Total</small><strong>{formatMoney(total)}</strong></div>
+        <div><small>{carryPaise>0?'Grand total':'Total'}</small><strong>{formatMoney(grandTotal)}</strong></div>
         <div className="checkout-actions">
           <button type="button" className="secondary" onClick={backToFruits}>Add more</button>
-          <button id="save-bill" className="primary" aria-busy={busy} disabled={busy || !lines.length}>{busy?'Saving…':'Save bill'}</button>
+          <button id="save-bill" className="primary" aria-busy={busy} disabled={busy || !lines.length}>{busy?'Saving…':customerContext?.baseBillId?'Save version #'+(customerContext.latestVersion+1):'Save bill'}</button>
         </div>
       </div>
     </>}

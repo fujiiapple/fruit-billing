@@ -12,7 +12,11 @@ const paths: Record<string,string> = {
   down:'M12 3v12 M7 10l5 5 5-5 M4 18v3h16v-3',
   share:'M18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M6 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M18 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M9 11l6-4 M9 13l6 4',
   edit:'M4 20l4-1L20 7l-3-3L5 16z M14 7l3 3',
-  close:'M6 6l12 12 M18 6L6 18'
+  close:'M6 6l12 12 M18 6L6 18',
+  users:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75',
+  cash:'M2 6h20v12H2z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M6 12h.01 M18 12h.01',
+  lock:'M7 11V7a5 5 0 0 1 10 0v4 M5 11h14v10H5z',
+  logout:'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9'
 };
 export default function Icon({ name, size = 22 }: { name: string; size?: number }) {
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name] || ''}/></svg>;
