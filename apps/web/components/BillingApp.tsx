@@ -271,18 +271,20 @@ function CustomerNewBill({ customerId, fruits }: { customerId:string; fruits:Fru
     />
   </div>;
 }
-function Invoice({ id }: { id:string }) {
+function Invoice({ id, isAdmin = false }: { id:string; isAdmin?:boolean }) {
   const router=useRouter();
   const [activeId,setActiveId]=useState(id);
   const [lastBill,setLastBill]=useState<Bill|null>(null);
   const bill=useResource<Bill>('/bills/'+encodeURIComponent(activeId));
   const [paying,setPaying]=useState(false);
+  const [editingPay,setEditingPay]=useState<{id:string; amount:string; method:PaymentMethod; note:string}|null>(null);
   const [payAmount,setPayAmount]=useState('');
   const [payMethod,setPayMethod]=useState<PaymentMethod>('cash');
   const [payNote,setPayNote]=useState('');
   const [payBusy,setPayBusy]=useState(false);
   const [payError,setPayError]=useState('');
   const [deletePayId,setDeletePayId]=useState<string|null>(null);
+  const [confirmDeleteBill,setConfirmDeleteBill]=useState(false);
 
   useEffect(()=>{ setActiveId(id); },[id]);
   useEffect(()=>{ attachBillOrigin(activeId); },[activeId]);
@@ -342,6 +344,18 @@ function Invoice({ id }: { id:string }) {
     } catch (err) { setPayError((err as Error).message); }
     finally { setPayBusy(false); }
   }
+  async function submitEditPayment(e:React.FormEvent) {
+    e.preventDefault();
+    if (!b || !editingPay || payBusy) return;
+    setPayBusy(true); setPayError('');
+    try {
+      await write<Bill>('/bills/'+encodeURIComponent(b.id)+'/payments/'+encodeURIComponent(editingPay.id),'PATCH',{
+        amount:editingPay.amount.trim(),method:editingPay.method,note:editingPay.note.trim()
+      });
+      setEditingPay(null);
+    } catch (err) { setPayError((err as Error).message); }
+    finally { setPayBusy(false); }
+  }
   async function removePayment(paymentId:string) {
     if (!b || payBusy) return;
     setPayBusy(true); setPayError('');
@@ -350,6 +364,17 @@ function Invoice({ id }: { id:string }) {
       setDeletePayId(null);
     } catch (err) { setPayError((err as Error).message); }
     finally { setPayBusy(false); }
+  }
+  async function removeBill() {
+    if (!b || payBusy) return;
+    setPayBusy(true); setPayError('');
+    try {
+      const res=await write<{deleted:true; promotedBillId:string|null; customerId:string|null}>('/bills/'+encodeURIComponent(b.id),'DELETE');
+      setConfirmDeleteBill(false);
+      if (res.promotedBillId) router.push('/bills/'+res.promotedBillId);
+      else if (res.customerId) router.push('/customers/'+res.customerId);
+      else router.push('/bills');
+    } catch (err) { setPayError((err as Error).message); setPayBusy(false); }
   }
 
   return <div className="stack bill-screen-enter">
@@ -480,14 +505,18 @@ function Invoice({ id }: { id:string }) {
                 {p.balanceAfter!==undefined?(Number(p.balanceAfter)===0?' · Settled':' · Due '+formatMoney(p.balanceAfter)):''}
               </small>
             </div>
-            {b.isLatest && !b.archivedAt && (
-              <button type="button" className="icon-button" aria-label="Delete payment"
-                onClick={()=>{setPayError(''); setDeletePayId(p.id);}}><Icon name="close" size={16}/></button>
+            {isAdmin && b.isLatest && !b.archivedAt && (
+              <span className="pill-row">
+                <button type="button" className="icon-button" aria-label="Edit payment"
+                  onClick={()=>{setPayError(''); setEditingPay({id:p.id,amount:p.amount,method:p.method,note:p.note});}}><Icon name="edit" size={16}/></button>
+                <button type="button" className="icon-button" aria-label="Delete payment"
+                  onClick={()=>{setPayError(''); setDeletePayId(p.id);}}><Icon name="close" size={16}/></button>
+              </span>
             )}
           </div>)}
         </div>
       ) : <small>No payments recorded on this bill yet.</small>}
-      {payError && !paying && !deletePayId && <p role="alert" className="error">{payError}</p>}
+      {payError && !paying && !editingPay && !deletePayId && !confirmDeleteBill && <p role="alert" className="error">{payError}</p>}
     </div>
 
     <div className="stack no-print">
@@ -503,8 +532,46 @@ function Invoice({ id }: { id:string }) {
       )}
       <DownloadInvoice key={b.id} id={b.id} customer={b.customer}/>
       <button className="secondary" onClick={()=>window.print()}>Print invoice</button>
+      {isAdmin && b.isLatest && (
+        <button type="button" className="text-button variety-delete" onClick={()=>{setPayError(''); setConfirmDeleteBill(true);}}>
+          {b.customerId && b.version>1 ? 'Delete version #'+b.version : 'Delete bill'}
+        </button>
+      )}
     </div>
     </div>
+
+    {editingPay && (
+      <Modal title="Edit payment" onClose={()=>setEditingPay(null)} canClose={!payBusy}>
+        <form className="stack" onSubmit={e=>void submitEditPayment(e)}>
+          <label>Amount (₹)
+            <input required inputMode="decimal" placeholder="0.00" value={editingPay.amount}
+              onChange={e=>setEditingPay(p=>p?{...p,amount:e.target.value}:p)}/>
+          </label>
+          <SelectField label="Payment method" value={editingPay.method}
+            options={PAYMENT_METHODS.map(m=>({value:m,label:m.toUpperCase()}))}
+            onChange={v=>setEditingPay(p=>p?{...p,method:v as PaymentMethod}:p)}/>
+          <label>Note (optional)
+            <input maxLength={250} value={editingPay.note}
+              onChange={e=>setEditingPay(p=>p?{...p,note:e.target.value}:p)}/>
+          </label>
+          {payError && <p role="alert" className="error">{payError}</p>}
+          <button className="primary" aria-busy={payBusy} disabled={payBusy}>{payBusy?'Saving…':'Save changes'}</button>
+        </form>
+      </Modal>
+    )}
+    {confirmDeleteBill && (
+      <Modal title={b.customerId && b.version>1 ? 'Delete version #'+b.version+'?' : 'Delete bill?'} onClose={()=>setConfirmDeleteBill(false)} canClose={!payBusy}>
+        <p>
+          Permanently delete <b>{billDisplayId(b)}</b> and its payment records?
+          {b.customerId && b.version>1 ? ' Version #'+(b.version-1)+' will become the effective bill again.' : ''}
+        </p>
+        {payError && <p role="alert" className="error">{payError}</p>}
+        <button className="primary" aria-busy={payBusy} disabled={payBusy} onClick={()=>void removeBill()}>
+          {payBusy?'Deleting…':'Delete permanently'}
+        </button>
+        <button className="secondary" disabled={payBusy} onClick={()=>setConfirmDeleteBill(false)}>Cancel</button>
+      </Modal>
+    )}
 
     {paying && (
       <Modal title="Record payment" onClose={()=>setPaying(false)} canClose={!payBusy}>
@@ -656,9 +723,12 @@ function AccountSettings({ user, onSignedOut }: { user:AuthUser; onSignedOut:()=
   }
   return <div className="card stack">
     <h2>Account</h2>
-    <div className="stack tight">
-      <b>{user.name || user.email}</b>
-      <small>{user.email}</small>
+    <div className="between">
+      <div className="stack tight">
+        <b>{user.name || user.email}</b>
+        <small>{user.email}</small>
+      </div>
+      <span className="badge">{user.role==='admin'?'Admin':'Staff'}</span>
     </div>
     <button type="button" className="secondary" onClick={()=>{setStatus('');setError('');setCurrentPassword('');setNewPassword('');setConfirmPassword('');setChanging(true);}}>
       <Icon name="lock" size={18}/> Change password
@@ -703,11 +773,11 @@ function AuthenticatedApp({
   else if(path==='/customers') screen=<CustomersScreen/>;
   else if(path==='/payments') screen=<PaymentsScreen/>;
   else if(customerNewMatch && isUuid(customerNewMatch[1])) screen=fruits.data?<CustomerNewBill customerId={customerNewMatch[1]} fruits={fruits.data}/>:<Status error={fruits.error} retry={fruits.reload} kind="bill-editor"/>;
-  else if(customerDetailMatch && isUuid(customerDetailMatch[1])) screen=<CustomerDetailScreen id={customerDetailMatch[1]}/>;
+  else if(customerDetailMatch && isUuid(customerDetailMatch[1])) screen=<CustomerDetailScreen id={customerDetailMatch[1]} isAdmin={user.role==='admin'}/>;
   else if(path==='/fruits') screen=fruits.data?<Fruits fruits={fruits.data} refresh={fruits.reload}/>:<Status error={fruits.error} retry={fruits.reload} kind="fruits"/>;
   else if(path==='/bills/new') screen=fruits.data?<BillEditor fruits={fruits.data} onSaved={b=>router.push('/bills/'+b.id)}/>:<Status error={fruits.error} retry={fruits.reload} kind="bill-editor"/>;
   else if(path==='/bills' || path==='/bills/archived') screen=<History/>;
-  else if(path.startsWith('/bills/') && isBillId(path.slice('/bills/'.length))) screen=<Invoice id={path.slice('/bills/'.length)}/>;
+  else if(path.startsWith('/bills/') && isBillId(path.slice('/bills/'.length))) screen=<Invoice id={path.slice('/bills/'.length)} isAdmin={user.role==='admin'}/>;
   else if(path==='/reports') screen=<Reports/>;
   else if(path==='/settings') screen=<div className="stack"><ShopSettings onSaved={shop.reload}/>
     <div className="card stack"><h2>Colour theme</h2><div className="segments">

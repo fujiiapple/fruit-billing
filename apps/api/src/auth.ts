@@ -11,10 +11,13 @@ const RATE_MAX_EMAIL_IP = 10;
 const RATE_MAX_IP = 30;
 const RATE_MAX_KEYS = 5000;
 
+export type UserRole = 'user' | 'admin';
+
 export type AuthUser = {
   id: string;
   email: string;
   name: string;
+  role: UserRole;
 };
 
 export type SessionContext = {
@@ -193,7 +196,7 @@ export class AuthService {
 
     const user = await this.prisma.user.findUnique({
       where: { email },
-      select: { id: true, email: true, name: true, passwordHash: true, active: true },
+      select: { id: true, email: true, name: true, role: true, passwordHash: true, active: true },
     });
 
     const hashToCheck = user?.active ? user.passwordHash : await getDummyHash();
@@ -227,7 +230,7 @@ export class AuthService {
     return {
       token,
       expiresAt: expiresAt.toISOString(),
-      user: { id: user.id, email: user.email, name: user.name },
+      user: { id: user.id, email: user.email, name: user.name, role: user.role === 'admin' ? 'admin' : 'user' },
     };
   }
 
@@ -240,7 +243,7 @@ export class AuthService {
     const session = await this.prisma.session.findUnique({
       where: { tokenHash },
       include: {
-        user: { select: { id: true, email: true, name: true, active: true } },
+        user: { select: { id: true, email: true, name: true, role: true, active: true } },
       },
     });
 
@@ -268,6 +271,7 @@ export class AuthService {
         id: session.user.id,
         email: session.user.email,
         name: session.user.name,
+        role: session.user.role === 'admin' ? 'admin' : 'user',
       },
     };
   }

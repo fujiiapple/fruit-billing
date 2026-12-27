@@ -37,6 +37,14 @@ function isPublicRoute(pathname: string, method: string): boolean {
 
 export function createApp(repo: BillingRepository, auth: AuthService = new AuthService(repo.prisma)) {
   const sessions = new WeakMap<Request, SessionContext>();
+  function requireAdmin(request: Request) {
+    const session = sessions.get(request);
+    if (!session) throw new HttpError(401, 'Please sign in to continue.');
+    if (session.user.role !== 'admin') {
+      throw new HttpError(403, 'Admin permission is required for this action.');
+    }
+    return session;
+  }
   return new Elysia()
     .onRequest(async ({ request, set }) => {
       const requestedHeaders = request.headers.get('access-control-request-headers');
@@ -112,8 +120,14 @@ export function createApp(repo: BillingRepository, auth: AuthService = new AuthS
     })
     .post('/api/customers',async ({body,set})=>{const result=await repo.createCustomer(customerInput(body)); set.status=201; return result;})
     .get('/api/customers/:id',({params})=>repo.getCustomer(uuid(params.id,'Customer ID')))
-    .patch('/api/customers/:id',({params,body})=>repo.updateCustomer(uuid(params.id,'Customer ID'),customerInput(body)))
-    .delete('/api/customers/:id',({params})=>repo.deleteCustomer(uuid(params.id,'Customer ID')))
+    .patch('/api/customers/:id',({params,body,request})=>{
+      requireAdmin(request);
+      return repo.updateCustomer(uuid(params.id,'Customer ID'),customerInput(body));
+    })
+    .delete('/api/customers/:id',({params,request})=>{
+      requireAdmin(request);
+      return repo.deleteCustomer(uuid(params.id,'Customer ID'));
+    })
     .post('/api/customers/:id/bills',async ({params,body,set})=>{
       const result=await repo.createCustomerBill(uuid(params.id,'Customer ID'),customerBillInput(body));
       set.status=201;
@@ -159,9 +173,20 @@ export function createApp(repo: BillingRepository, auth: AuthService = new AuthS
       set.status=201;
       return result;
     })
-    .delete('/api/bills/:id/payments/:paymentId',({params})=>{
+    .patch('/api/bills/:id/payments/:paymentId',({params,body,request})=>{
+      requireAdmin(request);
+      if (!isBillId(params.id)) throw new HttpError(404,'Bill not found.');
+      return repo.updatePayment(params.id,uuid(params.paymentId,'Payment ID'),paymentInput(body));
+    })
+    .delete('/api/bills/:id/payments/:paymentId',({params,request})=>{
+      requireAdmin(request);
       if (!isBillId(params.id)) throw new HttpError(404,'Bill not found.');
       return repo.deletePayment(params.id,uuid(params.paymentId,'Payment ID'));
+    })
+    .delete('/api/bills/:id',({params,request})=>{
+      requireAdmin(request);
+      if (!isBillId(params.id)) throw new HttpError(404,'Bill not found.');
+      return repo.deleteBill(params.id);
     })
     .get('/api/bills/:id/pdf',async ({params,query})=>{
       if (!isBillId(params.id)) throw new HttpError(404,'Bill not found.');

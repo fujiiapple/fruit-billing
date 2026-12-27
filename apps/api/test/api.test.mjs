@@ -67,6 +67,7 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
   await db.exec(await readFile(new URL('../prisma/migrations/0001_init/migration.sql',import.meta.url),'utf8'));
   await db.exec(await readFile(new URL('../prisma/migrations/0002_customers_versioning_payments/migration.sql',import.meta.url),'utf8'));
   await db.exec(await readFile(new URL('../prisma/migrations/0003_auth_users_sessions/migration.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../prisma/migrations/0004_user_roles/migration.sql',import.meta.url),'utf8'));
   const pool = createPglitePool(db);
   const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
   await seedDatabase(prisma);
@@ -74,7 +75,11 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
   await seedDatabase(prisma);
   const ownerPassword = 'TestOwnerPassword!1';
   const ownerUser = await prisma.user.create({
-    data: { email: 'owner@example.com', name: 'Owner', passwordHash: await hashPassword(ownerPassword), active: true },
+    data: { email: 'owner@example.com', name: 'Owner', role: 'admin', passwordHash: await hashPassword(ownerPassword), active: true },
+  });
+  const staffPassword = 'TestStaffPassword!1';
+  await prisma.user.create({
+    data: { email: 'staff@example.com', name: 'Staff', role: 'user', passwordHash: await hashPassword(staffPassword), active: true },
   });
   const appleSeed = await prisma.fruitVariety.findFirstOrThrow({ where: { name: 'Apple' } });
   await prisma.fruit.create({ data: { name: 'Fuji Apple', unit: 'kg', varietyId: appleSeed.id } });
@@ -756,5 +761,83 @@ test('billing API with PostgreSQL-compatible SQL', async t => {
     }
     const throttled=await inject(limiterApp,'/api/auth/login','POST',{email:'rate@example.com',password:'WrongPass123!'},{'x-forwarded-for':'203.0.113.10'});
     assert.equal(throttled.status,429);
+  });
+  await t.test('RBAC: normal user can archive/unarchive & create, only admin can edit/delete payments, delete bills/versions, or edit/delete customers', async()=>{
+    // Login as normal staff user
+    const staffLogin=await inject(app,'/api/auth/login','POST',{email:'staff@example.com',password:staffPassword});
+    assert.equal(staffLogin.status,200);
+    const staffData=JSON.parse(staffLogin.body.toString());
+    assert.equal(staffData.user.role,'user');
+    const staffHeaders={authorization:'Bearer '+staffData.token};
+
+    // Admin login for privileged checks (owner password was updated in prior test)
+    const adminLogin=await inject(app,'/api/auth/login','POST',{email:'owner@example.com',password:'NewStrongPass!2'});
+    assert.equal(adminLogin.status,200);
+    const adminData=JSON.parse(adminLogin.body.toString());
+    assert.equal(adminData.user.role,'admin');
+    const adminHeaders={authorization:'Bearer '+adminData.token};
+
+    const fruitsList=JSON.parse((await inject(app,'/api/fruits','GET',undefined,adminHeaders)).body.toString());
+    const orange=fruitsList.find(f=>f.name==='Orange');
+    const banana=fruitsList.find(f=>f.name==='Banana Fruit');
+
+    // Staff CAN create customer, create v1 & v2, record payment, archive & unarchive
+    const custRes=await inject(app,'/api/customers','POST',{name:'RBAC Customer',address:'',phone:''},staffHeaders);
+    assert.equal(custRes.status,201);
+    const custId=JSON.parse(custRes.body.toString()).id;
+
+    const v1Res=await inject(app,'/api/customers/'+custId+'/bills','POST',{
+      startNewChain:true,requestId:randomUUID(),items:[{fruitId:orange.id,quantity:'5',rate:'100',unit:orange.unit}]
+    },staffHeaders);
+    assert.equal(v1Res.status,201);
+    const v1=JSON.parse(v1Res.body.toString());
+
+    const payRes=await inject(app,'/api/bills/'+v1.id+'/payments','POST',{amount:'200',method:'cash',note:'Init'},staffHeaders);
+    assert.equal(payRes.status,201);
+    const paymentId=JSON.parse(payRes.body.toString()).payments[0].id;
+
+    assert.equal((await inject(app,'/api/bills/'+v1.id+'/archive','PATCH',{archived:true},staffHeaders)).status,200);
+    assert.equal((await inject(app,'/api/bills/'+v1.id+'/archive','PATCH',{archived:false},staffHeaders)).status,200);
+
+    // Staff CANNOT edit/delete payment, edit/delete customer, or delete bill
+    assert.equal((await inject(app,'/api/bills/'+v1.id+'/payments/'+paymentId,'PATCH',{amount:'250',method:'upi',note:'Hack'},staffHeaders)).status,403);
+    assert.equal((await inject(app,'/api/bills/'+v1.id+'/payments/'+paymentId,'DELETE',undefined,staffHeaders)).status,403);
+    assert.equal((await inject(app,'/api/bills/'+v1.id,'DELETE',undefined,staffHeaders)).status,403);
+    assert.equal((await inject(app,'/api/customers/'+custId,'PATCH',{name:'Tampered',address:'',phone:''},staffHeaders)).status,403);
+    assert.equal((await inject(app,'/api/customers/'+custId,'DELETE',undefined,staffHeaders)).status,403);
+
+    // Admin CAN edit payment (with overpayment validation)
+    assert.equal((await inject(app,'/api/bills/'+v1.id+'/payments/'+paymentId,'PATCH',{amount:'600',method:'upi',note:'Too much'},adminHeaders)).status,400);
+    const editedPay=await inject(app,'/api/bills/'+v1.id+'/payments/'+paymentId,'PATCH',{amount:'300',method:'upi',note:'Corrected'},adminHeaders);
+    assert.equal(editedPay.status,200);
+    const editedBill=JSON.parse(editedPay.body.toString());
+    assert.equal(editedBill.paid,'300.00');
+    assert.equal(editedBill.balance,'200.00');
+    assert.equal(editedBill.payments[0].method,'upi');
+    assert.equal(editedBill.payments[0].note,'Corrected');
+
+    // Create v2 (carrying 200.00 unpaid); admin cannot delete superseded v1 (409)
+    const v2Res=await inject(app,'/api/customers/'+custId+'/bills','POST',{
+      baseBillId:v1.id,requestId:randomUUID(),items:[{fruitId:banana.id,quantity:'2',rate:'50',unit:banana.unit}]
+    },adminHeaders);
+    assert.equal(v2Res.status,201);
+    const v2=JSON.parse(v2Res.body.toString());
+    assert.equal((await inject(app,'/api/bills/'+v1.id,'DELETE',undefined,adminHeaders)).status,409);
+
+    // Admin deleting latest v2 promotes v1 back to isLatest=true cleanly!
+    const delV2=await inject(app,'/api/bills/'+v2.id,'DELETE',undefined,adminHeaders);
+    assert.equal(delV2.status,200);
+    assert.equal(JSON.parse(delV2.body.toString()).promotedBillId,v1.id);
+    const v1Restored=JSON.parse((await inject(app,'/api/bills/'+v1.id,'GET',undefined,adminHeaders)).body.toString());
+    assert.equal(v1Restored.isLatest,true);
+    assert.equal(v1Restored.balance,'200.00');
+
+    // Admin can now delete v1 payment & delete v1 completely (clearing primaryBillId)
+    assert.equal((await inject(app,'/api/bills/'+v1.id+'/payments/'+paymentId,'DELETE',undefined,adminHeaders)).status,200);
+    assert.equal((await inject(app,'/api/bills/'+v1.id,'DELETE',undefined,adminHeaders)).status,200);
+    const custAfter=JSON.parse((await inject(app,'/api/customers/'+custId,'GET',undefined,adminHeaders)).body.toString());
+    assert.equal(custAfter.primaryBillId,null);
+    assert.equal(custAfter.chainCount,0);
+    assert.equal((await inject(app,'/api/customers/'+custId,'DELETE',undefined,adminHeaders)).status,200);
   });
 });

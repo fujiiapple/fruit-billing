@@ -19,6 +19,7 @@
     "db:migrate": "bun run --cwd apps/api migrate",
     "db:seed": "bun run --cwd apps/api db:seed",
     "auth:bootstrap": "bun run --cwd apps/api auth:bootstrap",
+    "auth:bootstrap:admin": "bun run --cwd apps/api auth:bootstrap:admin",
     "test": "bun test --timeout 30000 packages/shared/test/*.test.mjs apps/api/test/*.test.mjs apps/web/test/*.test.mjs",
     "typecheck": "bun run --cwd apps/web typecheck && bun run --cwd apps/api typecheck",
     "art:build": "node scripts/build-fruit-art.mjs",

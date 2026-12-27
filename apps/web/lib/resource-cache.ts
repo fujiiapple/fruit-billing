@@ -120,7 +120,20 @@ export function cacheMutation(path:string, method:string, result:unknown) {
   const resultBaseId = typeof billResult?.baseBillId==='string' ? billResult.baseBillId : null;
   const resultCustomerId = typeof billResult?.customerId==='string' ? billResult.customerId : null;
 
-  if (path==='/bills' || /^\/bills\/[^/]+\/archive$/.test(path)) {
+  if (/^\/bills\/[^/]+$/.test(path) && method.toUpperCase()==='DELETE') {
+    const delResult = billResult;
+    const promotedId = typeof delResult?.promotedBillId==='string' ? delResult.promotedBillId : null;
+    resourceCache.invalidate(key=>
+      key===path ||
+      (promotedId ? key==='/bills/'+encodeURIComponent(promotedId) : false) ||
+      key==='/bills' || key.startsWith('/bills?') ||
+      key==='/customers' || key.startsWith('/customers?') ||
+      (resultCustomerId ? key==='/customers/'+encodeURIComponent(resultCustomerId) : false) ||
+      key==='/payments' || key.startsWith('/payments?') ||
+      key.startsWith('/reports/sales?')
+    );
+    void resourceCache.revalidateStale();
+  } else if (path==='/bills' || /^\/bills\/[^/]+\/archive$/.test(path)) {
     if (resultId) resourceCache.set('/bills/'+encodeURIComponent(resultId),result);
     resourceCache.invalidate(key=>
       key==='/bills' || key.startsWith('/bills?') || key.startsWith('/reports/sales?') ||

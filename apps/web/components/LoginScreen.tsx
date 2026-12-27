@@ -5,7 +5,7 @@ import { api } from '../lib/api-client';
 import { brandAsset, type BrandColor } from '../lib/brand-theme';
 import Icon from './Icon';
 
-export type AuthUser = { id: string; email: string; name: string };
+export type AuthUser = { id: string; email: string; name: string; role: 'user' | 'admin' };
 
 export default function LoginScreen({
   color,

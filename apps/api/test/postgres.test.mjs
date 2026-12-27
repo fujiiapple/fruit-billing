@@ -22,6 +22,7 @@ test('PostgreSQL concurrent bill numbering and retries', { skip: !process.env.TE
     await pool.query(await readFile(new URL('../prisma/migrations/0001_init/migration.sql', import.meta.url), 'utf8'));
     await pool.query(await readFile(new URL('../prisma/migrations/0002_customers_versioning_payments/migration.sql', import.meta.url), 'utf8'));
     await pool.query(await readFile(new URL('../prisma/migrations/0003_auth_users_sessions/migration.sql', import.meta.url), 'utf8'));
+    await pool.query(await readFile(new URL('../prisma/migrations/0004_user_roles/migration.sql', import.meta.url), 'utf8'));
     prisma = createPrismaClient(pool, schema);
     await seedDatabase(prisma);
     const repo = new BillingRepository(prisma);

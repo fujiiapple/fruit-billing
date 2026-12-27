@@ -1148,6 +1148,50 @@ export class BillingRepository {
     });
   }
 
+  async updatePayment(billId: string, paymentId: string, input: PaymentInput): Promise<Bill> {
+    return this.prisma.$transaction(async tx => {
+      const lockedBill = await tx.$queryRaw<LockedBillRow[]>`
+        SELECT id, customer_id, base_bill_id, version, is_latest, total_paise, paid_paise,
+               items_total_paise, previous_balance_paise, archived_at
+        FROM bills
+        WHERE id = ${billId}
+        FOR UPDATE
+      `;
+      if (!lockedBill.length) throw new HttpError(404, 'Bill not found.');
+      const bill = lockedBill[0];
+      if (!bill.is_latest) {
+        throw new HttpError(409, 'This bill has been superseded. Older version payments cannot be edited.');
+      }
+      if (bill.archived_at) {
+        throw new HttpError(409, 'Restore this bill before editing payments.');
+      }
+      const existing = await tx.payment.findFirst({
+        where: { id: paymentId, billId },
+      });
+      if (!existing) throw new HttpError(404, 'Payment not found.');
+
+      const nextPaid = bill.paid_paise - existing.amountPaise + BigInt(input.amountPaise);
+      if (nextPaid > bill.total_paise) {
+        const maxAllowed = bill.total_paise - (bill.paid_paise - existing.amountPaise);
+        throw new HttpError(400, 'Payment exceeds remaining balance of ' + moneyString(Number(maxAllowed)) + '.');
+      }
+
+      await tx.payment.update({
+        where: { id: paymentId },
+        data: {
+          amountPaise: BigInt(input.amountPaise),
+          method: input.method,
+          note: input.note,
+        },
+      });
+      await tx.bill.update({
+        where: { id: billId },
+        data: { paidPaise: nextPaid > 0n ? nextPaid : 0n },
+      });
+      return this.getBill(billId, tx);
+    });
+  }
+
   async deletePayment(billId: string, paymentId: string): Promise<Bill> {
     return this.prisma.$transaction(async tx => {
       const lockedBill = await tx.$queryRaw<LockedBillRow[]>`
@@ -1310,6 +1354,89 @@ export class BillingRepository {
       payments: formatPaymentsWithRunningTotals(b.payments, b.totalPaise),
       versions: versions.map(billVersionSummary),
     };
+  }
+
+  async deleteBill(id: string): Promise<{ deleted: true; id: string; promotedBillId: string | null; customerId: string | null; baseBillId: string | null }> {
+    return this.prisma.$transaction(async tx => {
+      const lockedBill = await tx.$queryRaw<{
+        id: string;
+        customer_id: string | null;
+        base_bill_id: string | null;
+        previous_bill_id: string | null;
+        version: number;
+        is_latest: boolean;
+      }[]>`
+        SELECT id, customer_id, base_bill_id, previous_bill_id, version, is_latest
+        FROM bills
+        WHERE id = ${id}
+        FOR UPDATE
+      `;
+      if (!lockedBill.length) throw new HttpError(404, 'Bill not found.');
+      const bill = lockedBill[0];
+
+      if (!bill.is_latest) {
+        throw new HttpError(409, 'Only the latest version of a bill can be deleted. Delete newer versions first.');
+      }
+
+      if (bill.customer_id) {
+        await tx.$queryRaw`SELECT id FROM customers WHERE id = ${bill.customer_id}::uuid FOR UPDATE`;
+      }
+
+      // Delete dependent payments and line items first, then the bill itself.
+      await tx.payment.deleteMany({ where: { billId: id } });
+      await tx.billItem.deleteMany({ where: { billId: id } });
+      await tx.bill.delete({ where: { id } });
+
+      // Promote the previous version back to effective if one exists in this chain.
+      let promotedBillId: string | null = null;
+      if (bill.previous_bill_id) {
+        const promoted = await tx.bill.updateMany({
+          where: { id: bill.previous_bill_id },
+          data: { isLatest: true },
+        });
+        if (promoted.count) promotedBillId = bill.previous_bill_id;
+      } else if (bill.base_bill_id) {
+        const fallback = await tx.bill.findFirst({
+          where: { baseBillId: bill.base_bill_id },
+          orderBy: { version: 'desc' },
+          select: { id: true },
+        });
+        if (fallback) {
+          await tx.bill.update({
+            where: { id: fallback.id },
+            data: { isLatest: true },
+          });
+          promotedBillId = fallback.id;
+        }
+      }
+
+      // Keep customer.primaryBillId pointing to a valid bill chain if the primary chain was completely removed.
+      if (bill.customer_id && !promotedBillId) {
+        const customer = await tx.customer.findUnique({
+          where: { id: bill.customer_id },
+          select: { primaryBillId: true },
+        });
+        if (customer?.primaryBillId === (bill.base_bill_id || bill.id)) {
+          const other = await tx.bill.findFirst({
+            where: { customerId: bill.customer_id, isLatest: true },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true, baseBillId: true },
+          });
+          await tx.customer.update({
+            where: { id: bill.customer_id },
+            data: { primaryBillId: other ? (other.baseBillId || other.id) : null },
+          });
+        }
+      }
+
+      return {
+        deleted: true,
+        id,
+        promotedBillId,
+        customerId: bill.customer_id,
+        baseBillId: bill.base_bill_id,
+      };
+    });
   }
 
   async setBillArchived(id: string, archived: boolean): Promise<Bill> {

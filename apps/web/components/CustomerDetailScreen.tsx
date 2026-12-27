@@ -13,7 +13,7 @@ import Modal from './Modal';
 import CustomerForm from './CustomerForm';
 import LoadingSkeleton from './LoadingSkeleton';
 
-export default function CustomerDetailScreen({ id }: { id: string }) {
+export default function CustomerDetailScreen({ id, isAdmin = false }: { id: string; isAdmin?: boolean }) {
   const router = useRouter();
   const detail = useResource<CustomerDetail>('/customers/' + encodeURIComponent(id));
   const payments = useResource<PaymentPage>('/payments?customerId=' + encodeURIComponent(id) + '&limit=50');
@@ -97,26 +97,30 @@ export default function CustomerDetailScreen({ id }: { id: string }) {
                   </small>
                 </div>
               </div>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Edit customer"
-                onClick={() => { setActionError(''); setEditing(true); }}
-              >
-                <Icon name="edit" size={18} />
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Edit customer"
+                  onClick={() => { setActionError(''); setEditing(true); }}
+                >
+                  <Icon name="edit" size={18} />
+                </button>
+              )}
             </div>
             {c.phone && <span>Phone: <b>{c.phone}</b></span>}
             {c.address && <span className="muted">{c.address}</span>}
             <div className="between">
               <small>Account summary</small>
-              <button
-                type="button"
-                className="text-button variety-delete"
-                onClick={() => { setActionError(''); setConfirmDelete(true); }}
-              >
-                Delete customer
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="text-button variety-delete"
+                  onClick={() => { setActionError(''); setConfirmDelete(true); }}
+                >
+                  Delete customer
+                </button>
+              )}
             </div>
           </div>
 
